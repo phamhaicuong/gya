@@ -7,6 +7,7 @@ local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local Stats = game:GetService("Stats")
 local TeleportService = game:GetService("TeleportService")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
@@ -84,12 +85,15 @@ local S = {
 	maskKeyStr = "M",
 	holdKeyStr = "F",
 
-	-- Tùy chọn đánh Đầu Boss & Tốc bay
-	stayAtSpotForHead = true, -- true = đứng nguyên ở Bên cuối (BEN_2) quay vào đầu | false = trượt ra giữa
-	lastUsedSpotPos = nil,
-	flySpeed = 280,
+	-- Ưu tiên Hop: 1 = Ping thấp + Ít người | 2 = Ping thấp nhất | 3 = Ít người nhất
+	hopPriority = 1,
 
-	-- Trạng thái giữ lì F (không ngắt khi chồi dưới đất, chỉ giữ lại khi chiêu phun mồm làm ngắt chiêu)
+	-- Tùy chọn đánh Đầu Boss & Tốc bay
+	stayAtSpotForHead = true,
+	lastUsedSpotPos = nil,
+	flySpeed = 300,
+
+	-- Trạng thái giữ lì F (phản hồi tức thì khi tới điểm đứng)
 	isHoldingF = false,
 	isRepressingF = false,
 	fPressTime = 0,
@@ -106,7 +110,7 @@ local S = {
 	heavyStunRecoverAt = 0,
 	prevWeaponEquipped = false,
 
-	-- Rút vũ khí & Đeo mặt nạ (khóa 1 lần mỗi mạng sống, chết hồi sinh mới chạy lại)
+	-- Rút vũ khí & Đeo mặt nạ (khóa 1 lần mỗi mạng sống)
 	weaponDoneThisLife = false,
 	maskDoneThisLife = false,
 	lastEquipTry = 0,
@@ -123,13 +127,15 @@ local S = {
 	lastTeamTry = 0,
 	teamTryCount = 0,
 
-	-- Thời gian chờ & Hop Server
+	-- Thời gian chờ & Hop Server tốc độ cao (có Pre-fetch)
 	inGameSince = nil,
-	noGyaWaitSeconds = 6.0,
-	postKillDelay = 3.5,
+	noGyaWaitSeconds = 2.5,
+	postKillDelay = 2.2,
 	gyaWasAlive = false,
 	gyaDiedAt = 0,
 	isHopping = false,
+	isFetchingServers = false,
+	prefetchedAt = 0,
 	nextHopRetryAt = 0,
 	visitedJobs = { [game.JobId] = true },
 	serverQueue = {},
@@ -171,7 +177,7 @@ miniStroke.Parent = UI.miniBtn
 
 UI.panel = Instance.new("Frame")
 UI.panel.Name = "GyaHunterPanel"
-UI.panel.Size = UDim2.new(0, 314, 0, 236)
+UI.panel.Size = UDim2.new(0, 314, 0, 264)
 UI.panel.Position = UDim2.new(0, 14, 0.20, 0)
 UI.panel.BackgroundColor3 = Color3.fromRGB(245, 248, 255)
 UI.panel.BorderSizePixel = 0
@@ -203,7 +209,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -44, 1, 0)
 titleLbl.Position = UDim2.new(0, 10, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "AUTO GYA (TỌA ĐỘ CHUẨN + MASK + F)"
+titleLbl.Text = "AUTO GYA FAST HOP (PING + F NHANH)"
 titleLbl.TextColor3 = Color3.new(1, 1, 1)
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 11
@@ -310,23 +316,37 @@ UI.maskKeyBox = makeBox(144, 163, 38, 24, S.maskKeyStr)
 makeMiniLabel(190, 163, 52, 24, "Giữ lì:")
 UI.holdKeyBox = makeBox(242, 163, 64, 24, S.holdKeyStr)
 
--- Hàng 4: Đánh đầu tại chỗ | Tốc bay | Hop SV Ngay
-UI.headModeBtn = makeBtn(8, 196, 110, 30, "Đầu: Đứng tại chỗ", Color3.fromRGB(20, 150, 110))
-makeMiniLabel(124, 196, 28, 30, "Bay:")
-UI.speedBox  = makeBox(152, 196, 48, 30, tostring(S.flySpeed))
-UI.hopNowBtn = makeBtn(206, 196, 100, 30, "Hop SV Ngay", Color3.fromRGB(210, 75, 55))
+-- Hàng 4: Ưu tiên Hop (Ping + Ít người) | Kiểu đánh đầu
+UI.hopPrefBtn  = makeBtn(8,   193, 166, 26, "Hop: Ping + Ít người", Color3.fromRGB(30, 110, 230))
+UI.headModeBtn = makeBtn(178, 193, 128, 26, "Đầu: Đứng tại chỗ",    Color3.fromRGB(20, 150, 110))
+
+-- Hàng 5: Tốc bay | Chờ quét Gya | Hop SV Ngay
+makeMiniLabel(8, 225, 28, 30, "Bay:")
+UI.speedBox = makeBox(38, 225, 48, 30, tostring(S.flySpeed))
+
+makeMiniLabel(92, 225, 48, 30, "Quét(s):")
+UI.waitBox  = makeBox(142, 225, 42, 30, tostring(S.noGyaWaitSeconds))
+
+UI.hopNowBtn = makeBtn(190, 225, 116, 30, "Hop SV Ngay", Color3.fromRGB(210, 75, 55))
 
 -- =========================================================================
 -- HÀM LOGIC (BẢNG F)
 -- =========================================================================
 local F = {}
 
+function F.getLivePingMs()
+	local ok, val = pcall(function()
+		return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+	end)
+	return (ok and type(val) == "number") and math.floor(val) or 0
+end
+
 function F.pressPCKey(keyCode)
 	if not keyCode then return false end
 	if VirtualInputManager then
 		local ok = pcall(function()
 			VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
-			task.delay(0.08, function()
+			task.delay(0.06, function()
 				pcall(function() VirtualInputManager:SendKeyEvent(false, keyCode, false, game) end)
 			end)
 		end)
@@ -335,7 +355,7 @@ function F.pressPCKey(keyCode)
 	if keypress then
 		pcall(function()
 			keypress(keyCode.Value)
-			task.delay(0.08, function()
+			task.delay(0.06, function()
 				if keyrelease then pcall(keyrelease, keyCode.Value) end
 			end)
 		end)
@@ -489,7 +509,7 @@ function F.invokeCCGTeamRemoteAsync()
 			end)
 		end
 
-		task.wait(1.0)
+		task.wait(0.8)
 		S.isInvokingTeam = false
 	end)
 end
@@ -525,7 +545,7 @@ function F.handleAutoSelectCCG()
 	end
 
 	local now = os.clock()
-	if (now - S.lastTeamTry) >= 1.6 then
+	if (now - S.lastTeamTry) >= 1.0 then
 		S.lastTeamTry = now
 		S.teamTryCount += 1
 
@@ -546,7 +566,7 @@ function F.handleAutoSelectCCG()
 end
 
 -- =========================================================================
--- 2) RÚT VŨ KHÍ (1) & ĐEO MASK (M) ĐÚNG 1 LẦN MỖI MẠNG SỐNG
+-- 2) RÚT VŨ KHÍ (1) & ĐEO MASK (M) SỚM NGAY KHI VÀO MAP
 -- =========================================================================
 function F.hasVisibleParts(container)
 	if not container then return false end
@@ -631,7 +651,6 @@ function F.isMaskEquipped()
 	local char = player.Character
 	if not char then return false end
 
-	-- 1) Kiểm tra BoolValue trạng thái Mask nếu có
 	for _, container in ipairs({ char, char:FindFirstChild("ServerControl"), char:FindFirstChild("PlayerFolder"), player:FindFirstChild("PlayerFolder") }) do
 		if container then
 			for _, val in ipairs(container:GetChildren()) do
@@ -645,7 +664,6 @@ function F.isMaskEquipped()
 		end
 	end
 
-	-- 2) So sánh sự thay đổi trên nhân vật / tên trên đầu sau khi bấm M
 	if S.maskBaselineTaken then
 		if F.countNonWeaponVisibleParts(char) > S.preMaskVisibleParts then
 			return true
@@ -667,7 +685,6 @@ function F.isMaskEquipped()
 		end
 	end
 
-	-- 3) Kiểm tra tên trực tiếp Mask / CustomMask đang hiển thị
 	for _, name in ipairs({ "Mask", "CustomMask", "MaskModel" }) do
 		local m = char:FindFirstChild(name) or (char:FindFirstChild("Head") and char.Head:FindFirstChild(name))
 		if m and F.hasVisibleParts(m) then
@@ -682,13 +699,13 @@ function F.ensureWeaponAndMaskOncePerLife()
 	local char = player.Character
 	if not char or not S.inGameSince then return end
 
-	if (now - S.inGameSince) < 1.0 then return end
+	-- Rút vũ khí sớm ngay sau 0.35s để khi bay tới tọa độ là sẵn sàng giữ F lập tức
+	if (now - S.inGameSince) < 0.35 then return end
 
-	-- Bước A: Rút vũ khí (phím 1) trước
 	if S.autoEquipEnabled and not S.weaponDoneThisLife then
 		if F.isWeaponEquipped() then
 			S.weaponDoneThisLife = true
-		elseif (now - S.lastEquipTry) >= 2.1 then
+		elseif (now - S.lastEquipTry) >= 1.5 then
 			S.lastEquipTry = now
 			S.equipAttempts += 1
 			F.pressPCKey(resolveKeyCode(S.weaponKeyStr, Enum.KeyCode.One))
@@ -700,9 +717,8 @@ function F.ensureWeaponAndMaskOncePerLife()
 		return
 	end
 
-	-- Bước B: Đeo mặt nạ (phím M) sau khi rút vũ khí xong 1.5s
 	if S.autoMaskEnabled and not S.maskDoneThisLife then
-		if (now - S.lastEquipTry) < 1.5 then return end
+		if (now - S.lastEquipTry) < 1.1 then return end
 
 		if not S.maskBaselineTaken then
 			F.snapshotPreMaskState(char)
@@ -713,7 +729,7 @@ function F.ensureWeaponAndMaskOncePerLife()
 			return
 		end
 
-		if (now - S.lastMaskTry) >= 2.2 then
+		if (now - S.lastMaskTry) >= 2.0 then
 			if S.maskAttempts >= 3 then
 				S.maskDoneThisLife = true
 				return
@@ -726,7 +742,7 @@ function F.ensureWeaponAndMaskOncePerLife()
 end
 
 -- =========================================================================
--- 3) GIỮ LÌ F (BỎ QUA CHỒI ĐẤT, CHỈ NHẢ & GIỮ LẠI KHI PHUN MỒM NGẮT CHIÊU)
+-- 3) GIỮ LÌ F TỨC THÌ (KHÔNG DELAY KHI TỚI NƠI, BỎ QUA CHỒI ĐẤT)
 -- =========================================================================
 function F.getPlayingAnimIds(hum)
 	local ids = {}
@@ -798,7 +814,7 @@ function F.repressHoldF(hum)
 		S.isHoldingF = false
 		F.releasePCKeyUp(resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F))
 	end
-	task.delay(0.12, function()
+	task.delay(0.08, function()
 		S.isRepressingF = false
 		if S.autoGyaEnabled and S.holdFEnabled and hum and hum.Health > 0 and not F.isHeavyStunned(hum) then
 			F.startHoldingF(hum)
@@ -815,9 +831,17 @@ function F.maintainHoldF(hum)
 	end
 	if S.isRepressingF then return end
 
-	local weaponOut = F.isWeaponEquipped()
-	if not S.isHoldingF and not weaponOut and S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 2.2 then
+	-- Chỉ đợi 0.06s sau khi khựng lại đúng tọa độ để server ghi nhận đã đứng yên (tránh mất nhịp F)
+	if not S.isHoldingF and S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 0.06 then
 		return
+	end
+
+	-- Chỉ chờ tối đa 0.45s nếu script chưa kịp bấm rút vũ khí lần nào
+	local weaponOut = F.isWeaponEquipped()
+	if not S.isHoldingF and S.autoEquipEnabled and not S.weaponDoneThisLife and S.equipAttempts == 0 then
+		if S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 0.45 then
+			return
+		end
 	end
 
 	if weaponOut and not S.prevWeaponEquipped and S.isHoldingF then
@@ -844,7 +868,7 @@ function F.maintainHoldF(hum)
 
 	if S.wasHeavyStunned then
 		if S.heavyStunRecoverAt == 0 then
-			S.heavyStunRecoverAt = now + 0.25
+			S.heavyStunRecoverAt = now + 0.18
 			return
 		end
 		if now < S.heavyStunRecoverAt then
@@ -861,7 +885,7 @@ function F.maintainHoldF(hum)
 		return
 	end
 
-	-- Giám sát hoạt ảnh giữ F: chồi đất không ngắt chiêu -> giữ nguyên; phun mồm làm tắt hoạt ảnh >= 0.90s -> nhấn giữ lại
+	-- Giám sát hoạt ảnh giữ F: chồi đất không ngắt -> giữ nguyên; phun mồm ngắt hoạt ảnh -> giữ lại
 	local playing = F.getPlayingAnimIds(hum)
 	local fIsAnimating = false
 
@@ -878,7 +902,7 @@ function F.maintainHoldF(hum)
 				if S.candidateFAnimId ~= animId then
 					S.candidateFAnimId = animId
 					S.candidateFAnimSince = now
-				elseif (now - S.candidateFAnimSince) >= 0.45 then
+				elseif (now - S.candidateFAnimSince) >= 0.35 then
 					S.activeFAnimId = animId
 					S.knownFAnimId = animId
 					S.fAnimSeenThisHold = true
@@ -897,13 +921,14 @@ function F.maintainHoldF(hum)
 	if S.fAnimSeenThisHold then
 		if not S.fAnimLostAt then
 			S.fAnimLostAt = now
-		elseif (now - S.fAnimLostAt) >= 0.90 then
+		elseif (now - S.fAnimLostAt) >= 0.85 then
 			F.repressHoldF(hum)
 		end
 		return
 	end
 
-	if S.knownFAnimId and (now - S.fPressTime) >= 1.60 then
+	-- Nếu ping cao làm nuốt nhịp bấm F đầu tiên -> tự bấm giữ lại nhanh sau 0.85s
+	if S.knownFAnimId and (now - S.fPressTime) >= 0.85 then
 		F.repressHoldF(hum)
 	end
 end
@@ -1001,18 +1026,20 @@ function F.computeCombatPlan()
 	if bl then table.insert(aliveList, "BL") end
 	if mainGya then table.insert(aliveList, "Đầu") end
 
+	local pingStr = string.format("%dms|%d/%d", F.getLivePingMs(), #Players:GetPlayers(), Players.MaxPlayers)
+
 	if #aliveList > 0 then
-		UI.gyaRadarLbl.Text = "Radar Gya: CÓ [" .. table.concat(aliveList, ", ") .. "]"
+		UI.gyaRadarLbl.Text = string.format("Gya [%s]: CÓ (%s)", pingStr, table.concat(aliveList, ","))
 		UI.gyaRadarLbl.BackgroundColor3 = Color3.fromRGB(215, 248, 232)
 		UI.gyaRadarLbl.TextColor3 = Color3.fromRGB(15, 115, 75)
 	else
-		UI.gyaRadarLbl.Text = "Radar Gya: KHÔNG CÓ TRONG SERVER NÀY"
+		UI.gyaRadarLbl.Text = string.format("Gya [%s]: KHÔNG CÓ", pingStr)
 		UI.gyaRadarLbl.BackgroundColor3 = Color3.fromRGB(245, 228, 228)
 		UI.gyaRadarLbl.TextColor3 = Color3.fromRGB(175, 45, 45)
 		return nil
 	end
 
-	-- 1) Bên 1 (Z = 186.64) -> Thẳng hàng cặp FR + BR (Z = 202)
+	-- 1) Bên 1 -> Cặp FR + BR
 	if fr or br then
 		S.lastUsedSpotPos = SPOTS.BEN_1.Pos
 		local label = (fr and br)
@@ -1028,7 +1055,7 @@ function F.computeCombatPlan()
 		}
 	end
 
-	-- 2) Bên 2 (Z = 357.33) -> Thẳng hàng cặp FL + BL (Z = 342)
+	-- 2) Bên 2 -> Cặp FL + BL
 	if fl or bl then
 		S.lastUsedSpotPos = SPOTS.BEN_2.Pos
 		local label = (fl and bl)
@@ -1044,16 +1071,10 @@ function F.computeCombatPlan()
 		}
 	end
 
-	-- 3) Đánh Đầu Boss sau cùng (đứng nguyên tại chỗ cuối hoặc trượt ra giữa trục X = -400.88)
+	-- 3) Đánh Đầu Boss sau cùng
 	if mainGya and mainHum and mainHead then
 		local headPos = mainHead.Position
-		local standPos
-		if S.stayAtSpotForHead then
-			standPos = S.lastUsedSpotPos or SPOTS.BEN_2.Pos
-		else
-			standPos = SPOTS.CENTER_HEAD.Pos
-		end
-
+		local standPos = S.stayAtSpotForHead and (S.lastUsedSpotPos or SPOTS.BEN_2.Pos) or SPOTS.CENTER_HEAD.Pos
 		local toHead = Vector3.new(headPos.X - standPos.X, 0, headPos.Z - standPos.Z)
 		local flatDir = (toHead.Magnitude > 0.1) and toHead.Unit or Vector3.new(-1, 0, 0)
 
@@ -1070,7 +1091,7 @@ function F.computeCombatPlan()
 end
 
 -- =========================================================================
--- 5) HOP SERVER TÌM GYAKUSATSU
+-- 5) HOP SERVER SIÊU NHANH (PRE-FETCH + ƯU TIÊN PING THẤP / ÍT NGƯỜI)
 -- =========================================================================
 function F.httpGetJson(url)
 	local reqFunc = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
@@ -1092,28 +1113,121 @@ function F.httpGetJson(url)
 	return okDec and data or nil
 end
 
-function F.tryTeleportNext()
-	local nextId = table.remove(S.serverQueue, 1)
-	if not nextId then
-		S.isHopping = false
-		S.nextHopRetryAt = os.clock() + 4.5
-		UI.statusLbl.Text = "Hết DS server, chờ 4.5s quét lại..."
+function F.sortServerList(list)
+	if S.hopPriority == 2 then
+		-- Ưu tiên Ping thấp nhất
+		table.sort(list, function(a, b)
+			if a.ping == b.ping then return a.playing < b.playing end
+			return a.ping < b.ping
+		end)
+	elseif S.hopPriority == 3 then
+		-- Ưu tiên Ít người nhất
+		table.sort(list, function(a, b)
+			if a.playing == b.playing then return a.ping < b.ping end
+			return a.playing < b.playing
+		end)
+	else
+		-- Mặc định: Cân bằng Ping thấp + Ít người
+		table.sort(list, function(a, b)
+			local scoreA = a.ping + (a.playing * 10)
+			local scoreB = b.ping + (b.playing * 10)
+			if scoreA == scoreB then return a.ping < b.ping end
+			return scoreA < scoreB
+		end)
+	end
+end
+
+-- Tải trước danh sách server chạy ngầm để lúc cần Hop là bay luôn không phải chờ API
+function F.prefetchServersAsync(forceRefresh)
+	local now = os.clock()
+	if S.isFetchingServers then return end
+	if not forceRefresh and #S.serverQueue > 0 and (now - S.prefetchedAt) < 25 then
 		return
 	end
-	S.visitedJobs[nextId] = true
-	UI.statusLbl.Text = "Đang chuyển sang server mới..."
+
+	S.isFetchingServers = true
+	task.spawn(function()
+		local collected = {}
+		local cursor = ""
+		-- Quét Asc (ít người trước) tối đa 2 trang, dừng sớm ngay khi đã đủ ứng viên tốt
+		for page = 1, 2 do
+			local url = string.format(
+				"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true",
+				game.PlaceId
+			)
+			if cursor ~= "" then
+				url = url .. "&cursor=" .. HttpService:UrlEncode(cursor)
+			end
+
+			local data = F.httpGetJson(url)
+			if not data or type(data.data) ~= "table" then break end
+
+			for _, sv in ipairs(data.data) do
+				local id = sv.id
+				local playing = tonumber(sv.playing) or 0
+				local maxP = tonumber(sv.maxPlayers) or 0
+				local rawPing = tonumber(sv.ping)
+				local ping = (rawPing and rawPing > 0) and math.floor(rawPing) or 999
+
+				if id and id ~= game.JobId and not S.visitedJobs[id] and playing > 0 and playing < maxP then
+					table.insert(collected, {
+						id = id,
+						playing = playing,
+						maxPlayers = maxP,
+						ping = ping,
+					})
+				end
+			end
+
+			-- Đủ >= 20 server (hoặc có sẵn server ping <= 100ms & ít người) thì dừng quét trang 2 cho nhanh
+			local goodLowPing = 0
+			for _, item in ipairs(collected) do
+				if item.ping <= 110 and item.playing <= 10 then
+					goodLowPing += 1
+				end
+			end
+			if goodLowPing >= 6 or #collected >= 35 or not data.nextPageCursor or data.nextPageCursor == "" then
+				break
+			end
+
+			cursor = data.nextPageCursor
+			task.wait(0.08)
+		end
+
+		if #collected > 0 then
+			F.sortServerList(collected)
+			S.serverQueue = collected
+			S.prefetchedAt = os.clock()
+		end
+		S.isFetchingServers = false
+	end)
+end
+
+function F.tryTeleportNext()
+	local nextSv = table.remove(S.serverQueue, 1)
+	if not nextSv then
+		S.isHopping = false
+		S.nextHopRetryAt = os.clock() + 2.0
+		UI.statusLbl.Text = "Hết DS server, tải lại sau 2s..."
+		return
+	end
+
+	S.visitedJobs[nextSv.id] = true
+	local pLabel = (nextSv.ping < 999) and (tostring(nextSv.ping) .. "ms") or "?ms"
+	UI.statusLbl.Text = string.format("Vào SV: %s | %d/%d người...", pLabel, nextSv.playing, nextSv.maxPlayers)
+
 	local ok = pcall(function()
-		TeleportService:TeleportToPlaceInstance(game.PlaceId, nextId, player)
+		TeleportService:TeleportToPlaceInstance(game.PlaceId, nextSv.id, player)
 	end)
 	if not ok then
-		task.delay(0.8, F.tryTeleportNext)
+		task.delay(0.30, F.tryTeleportNext)
 	end
 end
 
 TeleportService.TeleportInitFailed:Connect(function(plr)
 	if plr ~= player or not S.isHopping then return end
-	UI.statusLbl.Text = "SV đầy/lỗi, đổi SV kế tiếp..."
-	task.delay(0.8, F.tryTeleportNext)
+	UI.statusLbl.Text = "SV đầy/lỗi, đổi nhanh SV kế tiếp..."
+	task.delay(0.30, F.tryTeleportNext)
 end)
 
 function F.startServerHop(isManual)
@@ -1122,52 +1236,35 @@ function F.startServerHop(isManual)
 	if not isManual and now < S.nextHopRetryAt then return end
 
 	S.isHopping = true
-	S.serverQueue = {}
 	F.stopHoldingF()
-	UI.statusLbl.Text = "Đang tải danh sách server..."
 
+	-- Nếu đã Pre-fetch sẵn danh sách còn mới (< 35s) -> Hop TỨC THÌ không chờ tải API
+	if #S.serverQueue > 0 and (now - S.prefetchedAt) < 35 then
+		F.sortServerList(S.serverQueue)
+		F.tryTeleportNext()
+		return
+	end
+
+	UI.statusLbl.Text = "Đang quét nhanh SV ping thấp / ít người..."
 	task.spawn(function()
-		local cursor = ""
-		for page = 1, 3 do
-			local url = string.format(
-				"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true",
-				game.PlaceId
-			)
-			if cursor ~= "" then
-				url = url .. "&cursor=" .. HttpService:UrlEncode(cursor)
-			end
-			local data = F.httpGetJson(url)
-			if not data or type(data.data) ~= "table" then break end
+		if not S.isFetchingServers then
+			F.prefetchServersAsync(true)
+		end
 
-			for _, sv in ipairs(data.data) do
-				local id = sv.id
-				local playing = tonumber(sv.playing) or 0
-				local maxP = tonumber(sv.maxPlayers) or 0
-				if id and id ~= game.JobId and not S.visitedJobs[id] and playing > 0 and playing < maxP then
-					table.insert(S.serverQueue, id)
-				end
-			end
-
-			if #S.serverQueue >= 15 or not data.nextPageCursor or data.nextPageCursor == "" then
-				break
-			end
-			cursor = data.nextPageCursor
-			task.wait(0.25)
+		local waitStart = os.clock()
+		while S.isFetchingServers and (os.clock() - waitStart) < 5.0 do
+			task.wait(0.05)
 		end
 
 		if #S.serverQueue == 0 then
 			S.visitedJobs = { [game.JobId] = true }
 			S.isHopping = false
-			S.nextHopRetryAt = os.clock() + 4.5
-			UI.statusLbl.Text = "API rate-limit / chưa thấy SV, thử lại sau 4.5s..."
+			S.nextHopRetryAt = os.clock() + 2.5
+			UI.statusLbl.Text = "API rate-limit / chưa thấy SV, thử lại sau 2.5s..."
 			return
 		end
 
-		for i = #S.serverQueue, 2, -1 do
-			local j = math.random(1, i)
-			S.serverQueue[i], S.serverQueue[j] = S.serverQueue[j], S.serverQueue[i]
-		end
-
+		F.sortServerList(S.serverQueue)
 		F.tryTeleportNext()
 	end)
 end
@@ -1232,9 +1329,12 @@ function F.stepMainLoop(dt)
 
 	if not S.inGameSince then
 		S.inGameSince = now
+		if S.autoHopEnabled then
+			F.prefetchServersAsync(false)
+		end
 	end
 
-	-- Bước 2: Rút vũ khí (1) -> Đeo mặt nạ (M) (mỗi mạng 1 lần)
+	-- Bước 2: Rút vũ khí (1) -> Đeo mặt nạ (M) sớm
 	F.ensureWeaponAndMaskOncePerLife()
 
 	local plan = F.computeCombatPlan()
@@ -1248,7 +1348,7 @@ function F.stepMainLoop(dt)
 		return
 	end
 
-	-- Bước 3: Bay chuẩn tới BEN_1 -> BEN_2 -> Đầu Boss & giữ lì F
+	-- Bước 3: Bay chuẩn tới BEN_1 -> BEN_2 -> Đầu Boss & giữ lì F tức thì
 	if plan then
 		S.gyaWasAlive = true
 		S.gyaDiedAt = 0
@@ -1263,7 +1363,6 @@ function F.stepMainLoop(dt)
 			.. (S.isHoldingF and (" [Giữ " .. S.holdKeyStr .. "]") or "")
 
 		if dist > 20 then
-			-- Đang bay từ xa hoặc trượt ngang từ Bên 1 -> Bên 2
 			F.stopHoldingF()
 			S.arrivedAtSpotAt = nil
 			S.noclipActive = true
@@ -1276,8 +1375,8 @@ function F.stepMainLoop(dt)
 			local nextPos = myRoot.Position + (toGoal.Unit * step)
 			myRoot.CFrame = CFrame.lookAt(nextPos, nextPos + lookDir)
 			UI.statusLbl.Text = string.format("Bay tới %s (%.0fm)%s", plan.label, dist, tags)
-		elseif dist > 1.5 then
-			-- Kéo nhẹ về đúng tọa độ nếu bị đẩy, KHÔNG nhả F
+		elseif dist > 5.5 then
+			-- Sát điểm đứng -> trượt nhanh vào vị trí, không nhả F nếu đang giữ
 			S.noclipActive = true
 			F.setCharacterNoclip(true)
 			myRoot.AssemblyLinearVelocity = Vector3.zero
@@ -1287,12 +1386,12 @@ function F.stepMainLoop(dt)
 			local step = math.min(dist, S.flySpeed * dt)
 			local nextPos = myRoot.Position + (toGoal.Unit * step)
 			myRoot.CFrame = CFrame.lookAt(nextPos, nextPos + lookDir)
-			UI.statusLbl.Text = string.format("Giữ vị trí %s%s", plan.label, tags)
+			UI.statusLbl.Text = string.format("Vào vị trí %s%s", plan.label, tags)
 			if S.isHoldingF then
 				F.maintainHoldF(hum)
 			end
 		else
-			-- Đứng đúng tọa độ chuẩn & khóa hướng nhìn + camera
+			-- Khựng gọn vào đúng tọa độ chuẩn & giữ lì F tức thì (không delay)
 			if not S.arrivedAtSpotAt then
 				S.arrivedAtSpotAt = now
 			end
@@ -1327,10 +1426,16 @@ function F.stepMainLoop(dt)
 		end
 
 		if S.gyaWasAlive then
-			if S.gyaDiedAt == 0 then S.gyaDiedAt = now end
+			if S.gyaDiedAt == 0 then
+				S.gyaDiedAt = now
+				-- Tải sẵn DS server mới ngay lúc vừa hạ Gya để hết giờ nhận thưởng là Hop tức thì
+				if S.autoHopEnabled then
+					F.prefetchServersAsync(true)
+				end
+			end
 			local waitLeft = S.postKillDelay - (now - S.gyaDiedAt)
 			if waitLeft > 0 then
-				UI.statusLbl.Text = string.format("Đã hạ Gya! Đợi nhận thưởng (%.1fs)...", waitLeft)
+				UI.statusLbl.Text = string.format("Đã hạ Gya! Nhận thưởng & Hop (%.1fs)...", waitLeft)
 				return
 			elseif S.autoHopEnabled then
 				F.startServerHop(false)
@@ -1341,7 +1446,7 @@ function F.stepMainLoop(dt)
 		else
 			local elapsed = now - S.inGameSince
 			if elapsed < S.noGyaWaitSeconds then
-				UI.statusLbl.Text = string.format("Đang quét Gya trong SV (%.1fs)...", S.noGyaWaitSeconds - elapsed)
+				UI.statusLbl.Text = string.format("Quét nhanh Gya trong SV (%.1fs)...", S.noGyaWaitSeconds - elapsed)
 			elseif S.autoHopEnabled then
 				F.startServerHop(false)
 			else
@@ -1417,6 +1522,9 @@ UI.autoHopBtn.MouseButton1Click:Connect(function()
 	S.autoHopEnabled = not S.autoHopEnabled
 	UI.autoHopBtn.Text = S.autoHopEnabled and "Auto Hop: ON" or "Auto Hop: OFF"
 	UI.autoHopBtn.BackgroundColor3 = S.autoHopEnabled and Color3.fromRGB(210, 75, 55) or Color3.fromRGB(130, 145, 175)
+	if S.autoHopEnabled then
+		F.prefetchServersAsync(false)
+	end
 end)
 
 UI.ccgBtn.MouseButton1Click:Connect(function()
@@ -1479,6 +1587,27 @@ UI.holdKeyBox.FocusLost:Connect(function()
 	UI.holdFBtn.Text = S.holdFEnabled and ("Giữ lì " .. S.holdKeyStr .. ": ON") or ("Giữ lì " .. S.holdKeyStr .. ": OFF")
 end)
 
+do
+	local hopLabels = {
+		[1] = "Hop: Ping + Ít người",
+		[2] = "Hop: Ping thấp nhất",
+		[3] = "Hop: Ít người nhất",
+	}
+	local hopColors = {
+		[1] = Color3.fromRGB(30, 110, 230),
+		[2] = Color3.fromRGB(20, 150, 110),
+		[3] = Color3.fromRGB(210, 95, 45),
+	}
+	UI.hopPrefBtn.MouseButton1Click:Connect(function()
+		S.hopPriority = (S.hopPriority % 3) + 1
+		UI.hopPrefBtn.Text = hopLabels[S.hopPriority]
+		UI.hopPrefBtn.BackgroundColor3 = hopColors[S.hopPriority]
+		if #S.serverQueue > 0 then
+			F.sortServerList(S.serverQueue)
+		end
+	end)
+end
+
 UI.headModeBtn.MouseButton1Click:Connect(function()
 	S.stayAtSpotForHead = not S.stayAtSpotForHead
 	UI.headModeBtn.Text = S.stayAtSpotForHead and "Đầu: Đứng tại chỗ" or "Đầu: Trượt ra giữa"
@@ -1486,10 +1615,20 @@ UI.headModeBtn.MouseButton1Click:Connect(function()
 end)
 
 UI.speedBox.FocusLost:Connect(function()
-	S.flySpeed = math.clamp(tonumber(UI.speedBox.Text) or 280, 60, 600)
+	S.flySpeed = math.clamp(tonumber(UI.speedBox.Text) or 300, 60, 600)
 	UI.speedBox.Text = tostring(S.flySpeed)
+end)
+
+UI.waitBox.FocusLost:Connect(function()
+	S.noGyaWaitSeconds = math.clamp(tonumber(UI.waitBox.Text) or 2.5, 1.0, 15.0)
+	UI.waitBox.Text = tostring(S.noGyaWaitSeconds)
 end)
 
 UI.hopNowBtn.MouseButton1Click:Connect(function()
 	F.startServerHop(true)
 end)
+
+-- Chạy ngầm tải trước DS server ngay khi mở script (lúc đang chọn phe CCG)
+if S.autoHopEnabled then
+	F.prefetchServersAsync(true)
+end
