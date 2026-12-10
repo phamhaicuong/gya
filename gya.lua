@@ -18,6 +18,27 @@ local camera = workspace.CurrentCamera
 local oldGui = playerGui:FindFirstChild("StandaloneGyaHunterUI")
 if oldGui then oldGui:Destroy() end
 
+-- =========================================================================
+-- TỌA ĐỘ CHUẨN ĐÃ ĐO THỰC TẾ
+-- =========================================================================
+local SPOTS = {
+	BEN_1 = {
+		Pos = Vector3.new(-400.95, 64.75, 186.64),
+		Look = Vector3.new(-1.00, 0.00, -0.01).Unit,
+		CamLook = Vector3.new(-1.00, 0.00, -0.01).Unit,
+	},
+	BEN_2 = {
+		Pos = Vector3.new(-400.80, 64.75, 357.33),
+		Look = Vector3.new(-1.00, 0.00, -0.01).Unit,
+		CamLook = Vector3.new(-1.00, 0.00, -0.01).Unit,
+	},
+	CENTER_HEAD = {
+		Pos = Vector3.new(-400.88, 64.75, 272.00),
+		Look = Vector3.new(-1.00, 0.00, 0.00),
+		CamLook = Vector3.new(-1.00, 0.00, 0.00),
+	},
+}
+
 local KEY_MAP = {
 	["0"] = Enum.KeyCode.Zero,
 	["1"] = Enum.KeyCode.One,
@@ -49,7 +70,7 @@ local function resolveKeyCode(keyStr, fallback)
 end
 
 local S = {
-	-- Bật sẵn toàn bộ tự động (Chế độ PC)
+	-- Bật sẵn toàn bộ tự động
 	autoGyaEnabled = true,
 	autoHopEnabled = true,
 	autoSelectCCG = true,
@@ -63,20 +84,12 @@ local S = {
 	maskKeyStr = "M",
 	holdKeyStr = "F",
 
-	-- Vị trí đứng trên đường thẳng 2 cục thịt + Xịch sang ngang
-	pairMode = 1,          -- 1 = (FL-BL) rồi (FR-BR) | 2 = (FL-FR) rồi (BL-BR)
-	sidePref = 2,          -- 2 = Mặt Sau (BL/BR) [Mặc định] | 3 = Mặt Trước (FL/FR)
-	standDist = 95,        -- Khoảng đứng xa lùi ra trên đường thẳng (25 -> 260 stud)
-	sideOffset = 0,        -- Độ xịch sang ngang vuông góc đường thẳng (-80 -> +80 stud)
-	stayAtSpotForHead = true, -- Đứng yên vị trí cặp cuối để đánh đầu Boss (hoặc trượt vào tâm)
+	-- Tùy chọn đánh Đầu Boss & Tốc bay
+	stayAtSpotForHead = true, -- true = đứng nguyên ở Bên cuối (BEN_2) quay vào đầu | false = trượt ra giữa
+	lastUsedSpotPos = nil,
 	flySpeed = 280,
 
-	lastKnownSacPos = {},
-	cachedLineSpots = {},
-	lastPairSpot = nil,
-	lastPairDirOut = Vector3.new(1, 0, 0),
-
-	-- Trạng thái giữ lì F (không ngắt khi chồi dưới đất, chỉ giữ lại khi phun mồm làm ngắt chiêu)
+	-- Trạng thái giữ lì F (không ngắt khi chồi dưới đất, chỉ giữ lại khi chiêu phun mồm làm ngắt chiêu)
 	isHoldingF = false,
 	isRepressingF = false,
 	fPressTime = 0,
@@ -93,7 +106,7 @@ local S = {
 	heavyStunRecoverAt = 0,
 	prevWeaponEquipped = false,
 
-	-- Rút vũ khí & Đeo mặt nạ (cùng cơ chế thử lại có kiểm tra trạng thái, xong là khóa đến khi chết)
+	-- Rút vũ khí & Đeo mặt nạ (khóa 1 lần mỗi mạng sống, chết hồi sinh mới chạy lại)
 	weaponDoneThisLife = false,
 	maskDoneThisLife = false,
 	lastEquipTry = 0,
@@ -101,11 +114,11 @@ local S = {
 	equipAttempts = 0,
 	maskAttempts = 0,
 	maskBaselineTaken = false,
-	preMaskHeadParts = 0,
+	preMaskVisibleParts = 0,
 	preMaskBillboardText = "",
 	preMaskCharChildren = {},
 
-	-- Chọn phe CCG
+	-- Tự chọn phe CCG
 	isInvokingTeam = false,
 	lastTeamTry = 0,
 	teamTryCount = 0,
@@ -127,118 +140,120 @@ local S = {
 -- =========================================================================
 -- GIAO DIỆN XANH - TRẮNG (THU GỌN THÀNH NÚT TRÒN NỔI)
 -- =========================================================================
-local gui = Instance.new("ScreenGui")
-gui.Name = "StandaloneGyaHunterUI"
-gui.ResetOnSpawn = false
-gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-gui.IgnoreGuiInset = true
-gui.DisplayOrder = 80
-gui.Parent = playerGui
+local UI = {}
 
-local miniBtn = Instance.new("TextButton")
-miniBtn.Name = "MiniGyaIcon"
-miniBtn.Size = UDim2.new(0, 44, 0, 44)
-miniBtn.Position = UDim2.new(0, 14, 0.36, 0)
-miniBtn.BackgroundColor3 = Color3.fromRGB(30, 110, 230)
-miniBtn.Text = "GYA"
-miniBtn.TextColor3 = Color3.new(1, 1, 1)
-miniBtn.Font = Enum.Font.GothamBold
-miniBtn.TextSize = 13
-miniBtn.Visible = false
-miniBtn.Active = true
-miniBtn.Parent = gui
-Instance.new("UICorner", miniBtn).CornerRadius = UDim.new(1, 0)
+UI.gui = Instance.new("ScreenGui")
+UI.gui.Name = "StandaloneGyaHunterUI"
+UI.gui.ResetOnSpawn = false
+UI.gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+UI.gui.IgnoreGuiInset = true
+UI.gui.DisplayOrder = 80
+UI.gui.Parent = playerGui
+
+UI.miniBtn = Instance.new("TextButton")
+UI.miniBtn.Name = "MiniGyaIcon"
+UI.miniBtn.Size = UDim2.new(0, 44, 0, 44)
+UI.miniBtn.Position = UDim2.new(0, 14, 0.36, 0)
+UI.miniBtn.BackgroundColor3 = Color3.fromRGB(30, 110, 230)
+UI.miniBtn.Text = "GYA"
+UI.miniBtn.TextColor3 = Color3.new(1, 1, 1)
+UI.miniBtn.Font = Enum.Font.GothamBold
+UI.miniBtn.TextSize = 13
+UI.miniBtn.Visible = false
+UI.miniBtn.Active = true
+UI.miniBtn.Parent = UI.gui
+Instance.new("UICorner", UI.miniBtn).CornerRadius = UDim.new(1, 0)
 
 local miniStroke = Instance.new("UIStroke")
 miniStroke.Color = Color3.fromRGB(245, 248, 255)
 miniStroke.Thickness = 2
-miniStroke.Parent = miniBtn
+miniStroke.Parent = UI.miniBtn
 
-local panel = Instance.new("Frame")
-panel.Name = "GyaHunterPanel"
-panel.Size = UDim2.new(0, 318, 0, 297)
-panel.Position = UDim2.new(0, 14, 0.18, 0)
-panel.BackgroundColor3 = Color3.fromRGB(245, 248, 255)
-panel.BorderSizePixel = 0
-panel.Active = true
-panel.Parent = gui
-Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
+UI.panel = Instance.new("Frame")
+UI.panel.Name = "GyaHunterPanel"
+UI.panel.Size = UDim2.new(0, 314, 0, 236)
+UI.panel.Position = UDim2.new(0, 14, 0.20, 0)
+UI.panel.BackgroundColor3 = Color3.fromRGB(245, 248, 255)
+UI.panel.BorderSizePixel = 0
+UI.panel.Active = true
+UI.panel.Parent = UI.gui
+Instance.new("UICorner", UI.panel).CornerRadius = UDim.new(0, 10)
 
 local panelStroke = Instance.new("UIStroke")
 panelStroke.Color = Color3.fromRGB(30, 110, 230)
 panelStroke.Thickness = 1.5
-panelStroke.Parent = panel
+panelStroke.Parent = UI.panel
 
-local header = Instance.new("Frame")
-header.Size = UDim2.new(1, 0, 0, 30)
-header.BackgroundColor3 = Color3.fromRGB(30, 110, 230)
-header.BorderSizePixel = 0
-header.Active = true
-header.Parent = panel
-Instance.new("UICorner", header).CornerRadius = UDim.new(0, 10)
+UI.header = Instance.new("Frame")
+UI.header.Size = UDim2.new(1, 0, 0, 30)
+UI.header.BackgroundColor3 = Color3.fromRGB(30, 110, 230)
+UI.header.BorderSizePixel = 0
+UI.header.Active = true
+UI.header.Parent = UI.panel
+Instance.new("UICorner", UI.header).CornerRadius = UDim.new(0, 10)
 
 local headerCover = Instance.new("Frame")
 headerCover.Size = UDim2.new(1, 0, 0, 10)
 headerCover.Position = UDim2.new(0, 0, 1, -10)
 headerCover.BackgroundColor3 = Color3.fromRGB(30, 110, 230)
 headerCover.BorderSizePixel = 0
-headerCover.Parent = header
+headerCover.Parent = UI.header
 
 local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -44, 1, 0)
 titleLbl.Position = UDim2.new(0, 10, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "AUTO GYA PC (XA + XỊCH NGANG + MASK)"
+titleLbl.Text = "AUTO GYA (TỌA ĐỘ CHUẨN + MASK + F)"
 titleLbl.TextColor3 = Color3.new(1, 1, 1)
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 11
 titleLbl.TextXAlignment = Enum.TextXAlignment.Left
-titleLbl.Parent = header
+titleLbl.Parent = UI.header
 
-local minBtn = Instance.new("TextButton")
-minBtn.Size = UDim2.new(0, 24, 0, 20)
-minBtn.Position = UDim2.new(1, -30, 0, 5)
-minBtn.BackgroundColor3 = Color3.fromRGB(225, 235, 252)
-minBtn.Text = "—"
-minBtn.TextColor3 = Color3.fromRGB(25, 65, 150)
-minBtn.Font = Enum.Font.GothamBold
-minBtn.TextSize = 11
-minBtn.Parent = header
-Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 5)
+UI.minBtn = Instance.new("TextButton")
+UI.minBtn.Size = UDim2.new(0, 24, 0, 20)
+UI.minBtn.Position = UDim2.new(1, -30, 0, 5)
+UI.minBtn.BackgroundColor3 = Color3.fromRGB(225, 235, 252)
+UI.minBtn.Text = "—"
+UI.minBtn.TextColor3 = Color3.fromRGB(25, 65, 150)
+UI.minBtn.Font = Enum.Font.GothamBold
+UI.minBtn.TextSize = 11
+UI.minBtn.Parent = UI.header
+Instance.new("UICorner", UI.minBtn).CornerRadius = UDim.new(0, 5)
 
-local gyaRadarLbl = Instance.new("TextLabel")
-gyaRadarLbl.Size = UDim2.new(1, -16, 0, 22)
-gyaRadarLbl.Position = UDim2.new(0, 8, 0, 35)
-gyaRadarLbl.BackgroundColor3 = Color3.fromRGB(225, 235, 252)
-gyaRadarLbl.Text = "Radar Gya: Đang chờ vào map..."
-gyaRadarLbl.TextColor3 = Color3.fromRGB(25, 65, 150)
-gyaRadarLbl.Font = Enum.Font.GothamBold
-gyaRadarLbl.TextSize = 10
-gyaRadarLbl.Parent = panel
-Instance.new("UICorner", gyaRadarLbl).CornerRadius = UDim.new(0, 6)
+UI.gyaRadarLbl = Instance.new("TextLabel")
+UI.gyaRadarLbl.Size = UDim2.new(1, -16, 0, 22)
+UI.gyaRadarLbl.Position = UDim2.new(0, 8, 0, 35)
+UI.gyaRadarLbl.BackgroundColor3 = Color3.fromRGB(225, 235, 252)
+UI.gyaRadarLbl.Text = "Radar Gya: Đang chờ vào map..."
+UI.gyaRadarLbl.TextColor3 = Color3.fromRGB(25, 65, 150)
+UI.gyaRadarLbl.Font = Enum.Font.GothamBold
+UI.gyaRadarLbl.TextSize = 10
+UI.gyaRadarLbl.Parent = UI.panel
+Instance.new("UICorner", UI.gyaRadarLbl).CornerRadius = UDim.new(0, 6)
 
-local statusLbl = Instance.new("TextLabel")
-statusLbl.Size = UDim2.new(1, -16, 0, 32)
-statusLbl.Position = UDim2.new(0, 8, 0, 61)
-statusLbl.BackgroundColor3 = Color3.fromRGB(235, 241, 252)
-statusLbl.Text = "Đang kiểm tra phe CCG..."
-statusLbl.TextColor3 = Color3.fromRGB(25, 45, 95)
-statusLbl.Font = Enum.Font.GothamBold
-statusLbl.TextSize = 10
-statusLbl.TextWrapped = true
-statusLbl.Parent = panel
-Instance.new("UICorner", statusLbl).CornerRadius = UDim.new(0, 6)
+UI.statusLbl = Instance.new("TextLabel")
+UI.statusLbl.Size = UDim2.new(1, -16, 0, 32)
+UI.statusLbl.Position = UDim2.new(0, 8, 0, 61)
+UI.statusLbl.BackgroundColor3 = Color3.fromRGB(235, 241, 252)
+UI.statusLbl.Text = "Đang kiểm tra phe CCG..."
+UI.statusLbl.TextColor3 = Color3.fromRGB(25, 45, 95)
+UI.statusLbl.Font = Enum.Font.GothamBold
+UI.statusLbl.TextSize = 10
+UI.statusLbl.TextWrapped = true
+UI.statusLbl.Parent = UI.panel
+Instance.new("UICorner", UI.statusLbl).CornerRadius = UDim.new(0, 6)
 
-local function makeBtn(x, y, w, h, text, bgColor, textColor)
+local function makeBtn(x, y, w, h, text, bgColor)
 	local b = Instance.new("TextButton")
 	b.Size = UDim2.new(0, w, 0, h)
 	b.Position = UDim2.new(0, x, 0, y)
 	b.BackgroundColor3 = bgColor
 	b.Text = text
-	b.TextColor3 = textColor or Color3.new(1, 1, 1)
+	b.TextColor3 = Color3.new(1, 1, 1)
 	b.Font = Enum.Font.GothamBold
 	b.TextSize = 10
-	b.Parent = panel
+	b.Parent = UI.panel
 	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
 	return b
 end
@@ -253,7 +268,7 @@ local function makeBox(x, y, w, h, defaultText)
 	box.Font = Enum.Font.GothamBold
 	box.TextSize = 11
 	box.ClearTextOnFocus = false
-	box.Parent = panel
+	box.Parent = UI.panel
 	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
 	local s = Instance.new("UIStroke")
 	s.Color = Color3.fromRGB(180, 200, 235)
@@ -271,56 +286,42 @@ local function makeMiniLabel(x, y, w, h, text)
 	l.Font = Enum.Font.GothamMedium
 	l.TextSize = 11
 	l.TextXAlignment = Enum.TextXAlignment.Left
-	l.Parent = panel
+	l.Parent = UI.panel
 	return l
 end
 
 -- Hàng 1: Săn Gya | Auto Hop | Auto CCG
-local huntBtn    = makeBtn(8,   99, 98, 26, "Săn Gya: ON",  Color3.fromRGB(20, 150, 110))
-local autoHopBtn = makeBtn(110, 99, 98, 26, "Auto Hop: ON", Color3.fromRGB(210, 75, 55))
-local ccgBtn     = makeBtn(212, 99, 98, 26, "Auto CCG: ON", Color3.fromRGB(30, 110, 230))
+UI.huntBtn    = makeBtn(8,   99, 96, 26, "Săn Gya: ON",  Color3.fromRGB(20, 150, 110))
+UI.autoHopBtn = makeBtn(109, 99, 96, 26, "Auto Hop: ON", Color3.fromRGB(210, 75, 55))
+UI.ccgBtn     = makeBtn(210, 99, 96, 26, "Auto CCG: ON", Color3.fromRGB(30, 110, 230))
 
 -- Hàng 2: Rút VK | Auto Mask | Giữ lì F
-local equipToggleBtn = makeBtn(8,   131, 98, 26, "Rút VK: ON",   Color3.fromRGB(20, 150, 110))
-local maskToggleBtn  = makeBtn(110, 131, 98, 26, "Mask: ON",     Color3.fromRGB(20, 150, 110))
-local holdFBtn       = makeBtn(212, 131, 98, 26, "Giữ lì F: ON", Color3.fromRGB(20, 150, 110))
+UI.equipToggleBtn = makeBtn(8,   131, 96, 26, "Rút VK: ON",   Color3.fromRGB(20, 150, 110))
+UI.maskToggleBtn  = makeBtn(109, 131, 96, 26, "Mask: ON",     Color3.fromRGB(20, 150, 110))
+UI.holdFBtn       = makeBtn(210, 131, 96, 26, "Giữ lì F: ON", Color3.fromRGB(20, 150, 110))
 
 -- Hàng 3: Phím PC (VK: 1 | Mask: M | Giữ lì: F)
 makeMiniLabel(8, 163, 48, 24, "Phím VK:")
-local weaponKeyBox = makeBox(58, 163, 38, 24, S.weaponKeyStr)
+UI.weaponKeyBox = makeBox(58, 163, 38, 24, S.weaponKeyStr)
 
 makeMiniLabel(104, 163, 40, 24, "Mask:")
-local maskKeyBox = makeBox(144, 163, 38, 24, S.maskKeyStr)
+UI.maskKeyBox = makeBox(144, 163, 38, 24, S.maskKeyStr)
 
-makeMiniLabel(192, 163, 52, 24, "Giữ lì:")
-local holdKeyBox = makeBox(244, 163, 66, 24, S.holdKeyStr)
+makeMiniLabel(190, 163, 52, 24, "Giữ lì:")
+UI.holdKeyBox = makeBox(242, 163, 64, 24, S.holdKeyStr)
 
--- Hàng 4: Cặp 2 cục | Mặt đứng (Mặc định Mặt Sau)
-local pairModeBtn = makeBtn(8,   193, 148, 26, "Cặp: FL-BL | FR-BR", Color3.fromRGB(30, 110, 230))
-local sidePrefBtn = makeBtn(162, 193, 148, 26, "Mặt: Sau (BL/BR)",   Color3.fromRGB(20, 150, 110))
-
--- Hàng 5: Đứng Xa trên đường thẳng & Xịch sang ngang (◄ / ►)
-makeMiniLabel(8, 225, 24, 26, "Xa:")
-local distMinusBtn = makeBtn(33, 225, 22, 26, "-", Color3.fromRGB(30, 110, 230))
-local distBox      = makeBox(57, 225, 40, 26, tostring(S.standDist))
-local distPlusBtn  = makeBtn(99, 225, 22, 26, "+", Color3.fromRGB(30, 110, 230))
-
-makeMiniLabel(130, 225, 42, 26, "Ngang:")
-local sideLeftBtn  = makeBtn(174, 225, 26, 26, "◄", Color3.fromRGB(30, 110, 230))
-local sideBox      = makeBox(202, 225, 44, 26, tostring(S.sideOffset))
-local sideRightBtn = makeBtn(248, 225, 26, 26, "►", Color3.fromRGB(30, 110, 230))
-local sideZeroBtn  = makeBtn(278, 225, 32, 26, "0", Color3.fromRGB(130, 145, 175))
-
--- Hàng 6: Kiểu đánh đầu | Tốc bay | Hop SV Ngay
-local headModeBtn = makeBtn(8, 257, 108, 30, "Đầu: Đứng yên", Color3.fromRGB(20, 150, 110))
-makeMiniLabel(122, 257, 28, 30, "Bay:")
-local speedBox    = makeBox(150, 257, 48, 30, tostring(S.flySpeed))
-local hopNowBtn   = makeBtn(204, 257, 106, 30, "Hop SV Ngay", Color3.fromRGB(210, 75, 55))
+-- Hàng 4: Đánh đầu tại chỗ | Tốc bay | Hop SV Ngay
+UI.headModeBtn = makeBtn(8, 196, 110, 30, "Đầu: Đứng tại chỗ", Color3.fromRGB(20, 150, 110))
+makeMiniLabel(124, 196, 28, 30, "Bay:")
+UI.speedBox  = makeBox(152, 196, 48, 30, tostring(S.flySpeed))
+UI.hopNowBtn = makeBtn(206, 196, 100, 30, "Hop SV Ngay", Color3.fromRGB(210, 75, 55))
 
 -- =========================================================================
--- HÀM GỬI PHÍM PC
+-- HÀM LOGIC (BẢNG F)
 -- =========================================================================
-local function pressPCKey(keyCode)
+local F = {}
+
+function F.pressPCKey(keyCode)
 	if not keyCode then return false end
 	if VirtualInputManager then
 		local ok = pcall(function()
@@ -343,7 +344,7 @@ local function pressPCKey(keyCode)
 	return false
 end
 
-local function holdPCKeyDown(keyCode)
+function F.holdPCKeyDown(keyCode)
 	if not keyCode then return false end
 	if VirtualInputManager then
 		local ok = pcall(function()
@@ -358,7 +359,7 @@ local function holdPCKeyDown(keyCode)
 	return false
 end
 
-local function releasePCKeyUp(keyCode)
+function F.releasePCKeyUp(keyCode)
 	if not keyCode then return end
 	if VirtualInputManager then
 		pcall(function()
@@ -371,9 +372,9 @@ local function releasePCKeyUp(keyCode)
 end
 
 -- =========================================================================
--- AUTO CHỌN PHE CCG CHUẨN RO-GHOUL
+-- 1) AUTO CHỌN PHE CCG
 -- =========================================================================
-local function isGuiReallyVisible(obj)
+function F.isGuiReallyVisible(obj)
 	if not obj or not obj.Parent then return false end
 	local curr = obj
 	while curr and curr ~= playerGui do
@@ -388,7 +389,7 @@ local function isGuiReallyVisible(obj)
 	return sz.X >= 14 and sz.Y >= 14
 end
 
-local function getButtonTextLower(btn)
+function F.getButtonTextLower(btn)
 	local parts = { string.lower(btn.Name) }
 	if btn:IsA("TextButton") and btn.Text ~= "" then
 		table.insert(parts, string.lower(btn.Text))
@@ -401,8 +402,8 @@ local function getButtonTextLower(btn)
 	return table.concat(parts, " ")
 end
 
-local function clickUiButton(btn)
-	if not btn or not isGuiReallyVisible(btn) then return end
+function F.clickUiButton(btn)
+	if not btn or not F.isGuiReallyVisible(btn) then return end
 	if firesignal then
 		for _, sName in ipairs({ "MouseButton1Down", "MouseButton1Click", "Activated", "TouchTap", "MouseButton1Up" }) do
 			local ok, sig = pcall(function() return btn[sName] end)
@@ -444,7 +445,7 @@ local function clickUiButton(btn)
 	end
 end
 
-local function hasChosenTeamInRoGhoul()
+function F.hasChosenTeamInRoGhoul()
 	if player:FindFirstChild("PlayerFolder") ~= nil then
 		return true
 	end
@@ -457,7 +458,7 @@ local function hasChosenTeamInRoGhoul()
 	return false
 end
 
-local function invokeCCGTeamRemoteAsync()
+function F.invokeCCGTeamRemoteAsync()
 	if S.isInvokingTeam then return end
 	S.isInvokingTeam = true
 
@@ -493,15 +494,13 @@ local function invokeCCGTeamRemoteAsync()
 	end)
 end
 
-local function findVisibleTeamMenuButton()
-	local ccgBtnObj = nil
-	local playBtnObj = nil
-
+function F.findVisibleTeamMenuButton()
+	local ccgBtnObj, playBtnObj = nil, nil
 	for _, obj in ipairs(playerGui:GetDescendants()) do
-		if obj:IsA("GuiButton") and not obj:IsDescendantOf(gui) and isGuiReallyVisible(obj) then
+		if obj:IsA("GuiButton") and not obj:IsDescendantOf(UI.gui) and F.isGuiReallyVisible(obj) then
 			local hostGui = obj:FindFirstAncestorWhichIsA("ScreenGui")
 			if not hostGui or hostGui.Name ~= "TouchGui" then
-				local txt = getButtonTextLower(obj)
+				local txt = F.getButtonTextLower(obj)
 				if string.find(txt, "ccg", 1, true)
 					or string.find(txt, "investigator", 1, true)
 					or string.find(txt, "counter ghoul", 1, true) then
@@ -515,13 +514,13 @@ local function findVisibleTeamMenuButton()
 	return ccgBtnObj, playBtnObj
 end
 
-local function handleAutoSelectCCG()
-	if hasChosenTeamInRoGhoul() then
+function F.handleAutoSelectCCG()
+	if F.hasChosenTeamInRoGhoul() then
 		return false
 	end
 
 	if not S.autoSelectCCG then
-		statusLbl.Text = "Chưa chọn phe (Bật Auto CCG hoặc tự chọn CCG)."
+		UI.statusLbl.Text = "Chưa chọn phe (Bật Auto CCG hoặc tự chọn CCG)."
 		return true
 	end
 
@@ -530,27 +529,26 @@ local function handleAutoSelectCCG()
 		S.lastTeamTry = now
 		S.teamTryCount += 1
 
-		invokeCCGTeamRemoteAsync()
+		F.invokeCCGTeamRemoteAsync()
 
-		local ccgBtnObj, playBtnObj = findVisibleTeamMenuButton()
+		local ccgBtnObj, playBtnObj = F.findVisibleTeamMenuButton()
 		if ccgBtnObj then
-			clickUiButton(ccgBtnObj)
-			statusLbl.Text = string.format("Auto CCG: Đang vào bên CCG (lần %d)...", S.teamTryCount)
+			F.clickUiButton(ccgBtnObj)
+			UI.statusLbl.Text = string.format("Auto CCG: Đang vào bên CCG (lần %d)...", S.teamTryCount)
 		elseif playBtnObj then
-			clickUiButton(playBtnObj)
-			statusLbl.Text = string.format("Auto CCG: Đang bấm PLAY (lần %d)...", S.teamTryCount)
+			F.clickUiButton(playBtnObj)
+			UI.statusLbl.Text = string.format("Auto CCG: Đang bấm PLAY (lần %d)...", S.teamTryCount)
 		else
-			statusLbl.Text = string.format("Auto CCG: Gửi lệnh chọn CCG (lần %d)...", S.teamTryCount)
+			UI.statusLbl.Text = string.format("Auto CCG: Gửi lệnh chọn CCG (lần %d)...", S.teamTryCount)
 		end
 	end
-
 	return true
 end
 
 -- =========================================================================
--- RÚT VŨ KHÍ (1) & ĐEO MẶT NẠ (M) CÙNG CƠ CHẾ XÁC NHẬN, KHÓA ĐẾN KHI CHẾT
+-- 2) RÚT VŨ KHÍ (1) & ĐEO MASK (M) ĐÚNG 1 LẦN MỖI MẠNG SỐNG
 -- =========================================================================
-local function hasVisibleParts(container)
+function F.hasVisibleParts(container)
 	if not container then return false end
 	if container:IsA("BasePart") and container.Transparency < 0.92 then
 		return true
@@ -563,37 +561,48 @@ local function hasVisibleParts(container)
 	return false
 end
 
-local function isWeaponEquipped()
+function F.isWeaponEquipped()
 	local char = player.Character
 	if not char then return false end
 
 	local caseObj = char:FindFirstChild("Case")
 	if caseObj then
-		return not hasVisibleParts(caseObj)
+		return not F.hasVisibleParts(caseObj)
 	end
 
 	for _, c in ipairs(char:GetChildren()) do
 		local low = string.lower(c.Name)
 		if (c:IsA("Model") or c:IsA("Folder")) and (string.find(low, "quinque", 1, true) or string.find(low, "kagune", 1, true)) then
-			if hasVisibleParts(c) then return true end
+			if F.hasVisibleParts(c) then return true end
 		end
 	end
 	return false
 end
 
-local function countVisiblePartsInHead(char)
-	local head = char and char:FindFirstChild("Head")
-	if not head then return 0 end
+function F.countNonWeaponVisibleParts(char)
+	if not char then return 0 end
 	local count = 0
-	for _, d in ipairs(head:GetDescendants()) do
+	for _, d in ipairs(char:GetDescendants()) do
 		if d:IsA("BasePart") and d.Transparency < 0.92 then
-			count += 1
+			local skip = false
+			local curr = d
+			while curr and curr ~= char do
+				local low = string.lower(curr.Name)
+				if low == "case" or string.find(low, "quinque", 1, true) or string.find(low, "kagune", 1, true) then
+					skip = true
+					break
+				end
+				curr = curr.Parent
+			end
+			if not skip then
+				count += 1
+			end
 		end
 	end
 	return count
 end
 
-local function getOverheadBillboardText(char)
+function F.getOverheadBillboardText(char)
 	if not char then return "" end
 	local texts = {}
 	for _, d in ipairs(char:GetDescendants()) do
@@ -608,21 +617,21 @@ local function getOverheadBillboardText(char)
 	return table.concat(texts, "|")
 end
 
-local function snapshotPreMaskState(char)
+function F.snapshotPreMaskState(char)
 	S.maskBaselineTaken = true
-	S.preMaskHeadParts = countVisiblePartsInHead(char)
-	S.preMaskBillboardText = getOverheadBillboardText(char)
+	S.preMaskVisibleParts = F.countNonWeaponVisibleParts(char)
+	S.preMaskBillboardText = F.getOverheadBillboardText(char)
 	S.preMaskCharChildren = {}
 	for _, c in ipairs(char:GetChildren()) do
 		S.preMaskCharChildren[c] = true
 	end
 end
 
-local function isMaskEquipped()
+function F.isMaskEquipped()
 	local char = player.Character
 	if not char then return false end
 
-	-- 1) Kiểm tra BoolValue/Attribute trạng thái Mask nếu game cung cấp
+	-- 1) Kiểm tra BoolValue trạng thái Mask nếu có
 	for _, container in ipairs({ char, char:FindFirstChild("ServerControl"), char:FindFirstChild("PlayerFolder"), player:FindFirstChild("PlayerFolder") }) do
 		if container then
 			for _, val in ipairs(container:GetChildren()) do
@@ -636,12 +645,12 @@ local function isMaskEquipped()
 		end
 	end
 
-	-- 2) Kiểm tra đối tượng Mask hiện hữu (hoặc mới xuất hiện sau khi bấm M)
+	-- 2) So sánh sự thay đổi trên nhân vật / tên trên đầu sau khi bấm M
 	if S.maskBaselineTaken then
-		if countVisiblePartsInHead(char) > S.preMaskHeadParts then
+		if F.countNonWeaponVisibleParts(char) > S.preMaskVisibleParts then
 			return true
 		end
-		local nowBillboard = getOverheadBillboardText(char)
+		local nowBillboard = F.getOverheadBillboardText(char)
 		if S.preMaskBillboardText ~= "" and nowBillboard ~= S.preMaskBillboardText then
 			return true
 		end
@@ -651,57 +660,55 @@ local function isMaskEquipped()
 				if (c:IsA("Model") or c:IsA("Accessory") or c:IsA("BasePart"))
 					and not string.find(low, "quinque", 1, true)
 					and not string.find(low, "kagune", 1, true)
-					and hasVisibleParts(c) then
+					and F.hasVisibleParts(c) then
 					return true
 				end
 			end
 		end
 	end
 
-	-- 3) Kiểm tra tên trực tiếp "Mask" / "CustomMask" (chỉ tính nếu có phần nhìn thấy)
+	-- 3) Kiểm tra tên trực tiếp Mask / CustomMask đang hiển thị
 	for _, name in ipairs({ "Mask", "CustomMask", "MaskModel" }) do
 		local m = char:FindFirstChild(name) or (char:FindFirstChild("Head") and char.Head:FindFirstChild(name))
-		if m and hasVisibleParts(m) then
+		if m and F.hasVisibleParts(m) then
 			return true
 		end
 	end
-
 	return false
 end
 
-local function ensureWeaponAndMaskOncePerLife()
+function F.ensureWeaponAndMaskOncePerLife()
 	local now = os.clock()
 	local char = player.Character
 	if not char or not S.inGameSince then return end
 
-	local aliveTime = now - S.inGameSince
-	if aliveTime < 1.0 then return end
+	if (now - S.inGameSince) < 1.0 then return end
 
 	-- Bước A: Rút vũ khí (phím 1) trước
 	if S.autoEquipEnabled and not S.weaponDoneThisLife then
-		if isWeaponEquipped() then
+		if F.isWeaponEquipped() then
 			S.weaponDoneThisLife = true
 		elseif (now - S.lastEquipTry) >= 2.1 then
 			S.lastEquipTry = now
 			S.equipAttempts += 1
-			pressPCKey(resolveKeyCode(S.weaponKeyStr, Enum.KeyCode.One))
+			F.pressPCKey(resolveKeyCode(S.weaponKeyStr, Enum.KeyCode.One))
 			local hasCase = char:FindFirstChild("Case") ~= nil
 			if (not hasCase and S.equipAttempts >= 1) or S.equipAttempts >= 3 then
 				S.weaponDoneThisLife = true
 			end
 		end
-		return -- Đợi hoàn tất rút vũ khí trước để phím M không bị nuốt bởi hoạt ảnh rút vũ khí
+		return
 	end
 
-	-- Bước B: Đeo mặt nạ (phím M) — giống hệt cơ chế vũ khí (chờ xong rút VK + 1.6s, thử tối đa 3 lần, đeo xong khóa cứng)
+	-- Bước B: Đeo mặt nạ (phím M) sau khi rút vũ khí xong 1.5s
 	if S.autoMaskEnabled and not S.maskDoneThisLife then
-		if (now - S.lastEquipTry) < 1.6 then return end
+		if (now - S.lastEquipTry) < 1.5 then return end
 
 		if not S.maskBaselineTaken then
-			snapshotPreMaskState(char)
+			F.snapshotPreMaskState(char)
 		end
 
-		if isMaskEquipped() then
+		if F.isMaskEquipped() then
 			S.maskDoneThisLife = true
 			return
 		end
@@ -713,15 +720,15 @@ local function ensureWeaponAndMaskOncePerLife()
 			end
 			S.lastMaskTry = now
 			S.maskAttempts += 1
-			pressPCKey(resolveKeyCode(S.maskKeyStr, Enum.KeyCode.M))
+			F.pressPCKey(resolveKeyCode(S.maskKeyStr, Enum.KeyCode.M))
 		end
 	end
 end
 
 -- =========================================================================
--- GIỮ LÌ F: BỎ QUA CHỒI DƯỚI ĐẤT, CHỈ NHẢ & GIỮ LẠI KHI PHUN TỪ MỒM NGẮT CHIÊU
+-- 3) GIỮ LÌ F (BỎ QUA CHỒI ĐẤT, CHỈ NHẢ & GIỮ LẠI KHI PHUN MỒM NGẮT CHIÊU)
 -- =========================================================================
-local function getPlayingAnimIds(hum)
+function F.getPlayingAnimIds(hum)
 	local ids = {}
 	if not hum then return ids end
 	local animator = hum:FindFirstChildOfClass("Animator")
@@ -737,7 +744,7 @@ local function getPlayingAnimIds(hum)
 	return ids
 end
 
-local function isLikelyStunAnimName(nameLow)
+function F.isLikelyStunAnimName(nameLow)
 	return string.find(nameLow, "stun", 1, true) ~= nil
 		or string.find(nameLow, "hit", 1, true) ~= nil
 		or string.find(nameLow, "hurt", 1, true) ~= nil
@@ -746,7 +753,7 @@ local function isLikelyStunAnimName(nameLow)
 		or string.find(nameLow, "flinch", 1, true) ~= nil
 end
 
-local function isHeavyStunned(hum)
+function F.isHeavyStunned(hum)
 	if not hum or hum.Health <= 0 then return true end
 	if hum.PlatformStand or hum.Sit then return true end
 	local state = hum:GetState()
@@ -756,12 +763,12 @@ local function isHeavyStunned(hum)
 		or state == Enum.HumanoidStateType.Dead
 end
 
-local function startHoldingF(hum)
+function F.startHoldingF(hum)
 	if S.isHoldingF or S.isRepressingF then return end
 	if hum then
-		S.idleAnimIds = getPlayingAnimIds(hum)
+		S.idleAnimIds = F.getPlayingAnimIds(hum)
 	end
-	if holdPCKeyDown(resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F)) then
+	if F.holdPCKeyDown(resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F)) then
 		S.isHoldingF = true
 		S.fPressTime = os.clock()
 		S.activeFAnimId = nil
@@ -772,7 +779,7 @@ local function startHoldingF(hum)
 	end
 end
 
-local function stopHoldingF()
+function F.stopHoldingF()
 	S.isRepressingF = false
 	if not S.isHoldingF then return end
 	S.isHoldingF = false
@@ -781,55 +788,53 @@ local function stopHoldingF()
 	S.candidateFAnimSince = nil
 	S.fAnimSeenThisHold = false
 	S.fAnimLostAt = nil
-	releasePCKeyUp(resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F))
+	F.releasePCKeyUp(resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F))
 end
 
-local function repressHoldF(hum)
+function F.repressHoldF(hum)
 	if S.isRepressingF then return end
 	S.isRepressingF = true
 	if S.isHoldingF then
 		S.isHoldingF = false
-		releasePCKeyUp(resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F))
+		F.releasePCKeyUp(resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F))
 	end
 	task.delay(0.12, function()
 		S.isRepressingF = false
-		if S.autoGyaEnabled and S.holdFEnabled and hum and hum.Health > 0 and not isHeavyStunned(hum) then
-			startHoldingF(hum)
+		if S.autoGyaEnabled and S.holdFEnabled and hum and hum.Health > 0 and not F.isHeavyStunned(hum) then
+			F.startHoldingF(hum)
 		end
 	end)
 end
 
-local function maintainHoldF(hum)
+function F.maintainHoldF(hum)
 	local now = os.clock()
 
 	if not S.holdFEnabled then
-		stopHoldingF()
+		F.stopHoldingF()
 		return
 	end
 	if S.isRepressingF then return end
 
-	-- Đợi rút vũ khí xong (hoặc tối đa 2.2s sau khi tới điểm đứng) mới bấm giữ F lần đầu
-	local weaponOut = isWeaponEquipped()
+	local weaponOut = F.isWeaponEquipped()
 	if not S.isHoldingF and not weaponOut and S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 2.2 then
 		return
 	end
 
-	-- Nếu vũ khí vừa mới rút ra sau khi lỡ giữ F tay không -> nhấn giữ lại 1 nhịp duy nhất
 	if weaponOut and not S.prevWeaponEquipped and S.isHoldingF then
 		S.prevWeaponEquipped = true
-		repressHoldF(hum)
+		F.repressHoldF(hum)
 		return
 	end
 	S.prevWeaponEquipped = weaponOut
 
-	-- 1) Chỉ ngắt giữ F khi bị STUN NẶNG / NGÃ (chiêu phun từ mồm) kéo dài >= 0.30s
-	if isHeavyStunned(hum) then
+	-- Stun nặng / ngã >= 0.30s -> chờ đứng dậy rồi giữ lì lại F
+	if F.isHeavyStunned(hum) then
 		if not S.heavyStunSince then
 			S.heavyStunSince = now
 		elseif (now - S.heavyStunSince) >= 0.30 then
 			S.wasHeavyStunned = true
 			if S.isHoldingF then
-				stopHoldingF()
+				F.stopHoldingF()
 			end
 		end
 		return
@@ -847,19 +852,17 @@ local function maintainHoldF(hum)
 		end
 		S.wasHeavyStunned = false
 		S.heavyStunRecoverAt = 0
-		startHoldingF(hum)
+		F.startHoldingF(hum)
 		return
 	end
 
 	if not S.isHoldingF then
-		startHoldingF(hum)
+		F.startHoldingF(hum)
 		return
 	end
 
-	-- 2) Giám sát hoạt ảnh giữ chiêu F:
-	-- Chiêu chồi từ dưới đất lên KHÔNG làm tắt hoạt ảnh F -> giữ lì liên tục, tuyệt đối không nhả
-	-- Chiêu phun từ mồm làm tắt hẳn hoạt ảnh F (>= 0.90s liên tục) -> tự nhả & nhấn giữ lì lại F
-	local playing = getPlayingAnimIds(hum)
+	-- Giám sát hoạt ảnh giữ F: chồi đất không ngắt chiêu -> giữ nguyên; phun mồm làm tắt hoạt ảnh >= 0.90s -> nhấn giữ lại
+	local playing = F.getPlayingAnimIds(hum)
 	local fIsAnimating = false
 
 	if S.knownFAnimId and playing[S.knownFAnimId] then
@@ -871,7 +874,7 @@ local function maintainHoldF(hum)
 		S.fAnimSeenThisHold = true
 	else
 		for animId, nameLow in pairs(playing) do
-			if not S.idleAnimIds[animId] and not isLikelyStunAnimName(nameLow) then
+			if not S.idleAnimIds[animId] and not F.isLikelyStunAnimName(nameLow) then
 				if S.candidateFAnimId ~= animId then
 					S.candidateFAnimId = animId
 					S.candidateFAnimSince = now
@@ -891,26 +894,24 @@ local function maintainHoldF(hum)
 		return
 	end
 
-	-- Chỉ kích hoạt bấm giữ lại F nếu hoạt ảnh chiêu F đã mất hẳn >= 0.90s (tránh nhầm chiêu chồi đất)
 	if S.fAnimSeenThisHold then
 		if not S.fAnimLostAt then
 			S.fAnimLostAt = now
 		elseif (now - S.fAnimLostAt) >= 0.90 then
-			repressHoldF(hum)
+			F.repressHoldF(hum)
 		end
 		return
 	end
 
-	-- Nếu đã biết hoạt ảnh F từ trước nhưng lần giữ này quá 1.6s chưa lên chiêu (do bấm lúc đang bị phun/CD)
 	if S.knownFAnimId and (now - S.fPressTime) >= 1.60 then
-		repressHoldF(hum)
+		F.repressHoldF(hum)
 	end
 end
 
 -- =========================================================================
--- QUÉT GYA 2 LỚP + ĐỨNG XA TRÊN ĐƯỜNG THẲNG + TRƯỢT XỊCH SANG NGANG MƯỢT
+-- 4) QUÉT GYA & ĐIỀU PHỐI 2 TỌA ĐỘ CHUẨN (BEN_1 -> BEN_2 -> ĐẦU BOSS)
 -- =========================================================================
-local function getTargetPart(model)
+function F.getTargetPart(model)
 	if not model then return nil end
 	return model:FindFirstChild("HumanoidRootPart")
 		or model.PrimaryPart
@@ -919,7 +920,7 @@ local function getTargetPart(model)
 		or model:FindFirstChildWhichIsA("BasePart")
 end
 
-local function getLiveHumanoid(model)
+function F.getLiveHumanoid(model)
 	if not model then return nil end
 	local statue = model:FindFirstChild("Statue")
 	if statue and statue:IsA("Humanoid") and statue.Health > 0 then
@@ -932,7 +933,7 @@ local function getLiveHumanoid(model)
 	return nil
 end
 
-local function findGyakusatsuContainer()
+function F.findGyakusatsuContainer()
 	local npcSpawns = workspace:FindFirstChild("NPCSpawns")
 	if npcSpawns then
 		local direct = npcSpawns:FindFirstChild("GyakusatsuSpawn")
@@ -946,36 +947,25 @@ local function findGyakusatsuContainer()
 	return nil
 end
 
-local function getAliveSacInfo(gyaSpawn, sacName)
-	local sac = gyaSpawn:FindFirstChild(sacName)
+function F.getAliveSac(gyaSpawn, sacName)
+	local sac = gyaSpawn and gyaSpawn:FindFirstChild(sacName)
 	if sac and sac:IsA("Model") and not string.find(string.lower(sac.Name), "corpse", 1, true) then
-		local hum = getLiveHumanoid(sac)
-		local part = getTargetPart(sac)
-		if part then
-			S.lastKnownSacPos[sacName] = part.Position
-		end
-		if hum and part then
-			return {
-				name = sacName,
-				model = sac,
-				part = part,
-				pos = part.Position,
-				hp = hum.Health,
-				maxHp = hum.MaxHealth,
-			}
+		local hum = F.getLiveHumanoid(sac)
+		if hum then
+			return { name = sacName, hp = hum.Health, maxHp = hum.MaxHealth }
 		end
 	end
 	return nil
 end
 
-local function getAliveMainGya(gyaSpawn)
+function F.getAliveMainGya(gyaSpawn)
 	if gyaSpawn then
 		for _, child in ipairs(gyaSpawn:GetChildren()) do
 			if child:IsA("Model") then
 				local low = string.lower(child.Name)
 				if string.find(low, "gyakusatsu", 1, true) and not string.find(low, "corpse", 1, true) then
-					local hum = getLiveHumanoid(child)
-					local head = child:FindFirstChild("Head") or getTargetPart(child)
+					local hum = F.getLiveHumanoid(child)
+					local head = child:FindFirstChild("Head") or F.getTargetPart(child)
 					if hum and head then
 						return child, hum, head
 					end
@@ -985,8 +975,8 @@ local function getAliveMainGya(gyaSpawn)
 	end
 	for _, inst in ipairs(workspace:GetDescendants()) do
 		if inst:IsA("Model") and string.find(string.lower(inst.Name), "gyakusatsu", 1, true) and not string.find(string.lower(inst.Name), "corpse", 1, true) then
-			local hum = getLiveHumanoid(inst)
-			local head = inst:FindFirstChild("Head") or getTargetPart(inst)
+			local hum = F.getLiveHumanoid(inst)
+			local head = inst:FindFirstChild("Head") or F.getTargetPart(inst)
 			if hum and head then
 				return inst, hum, head
 			end
@@ -995,189 +985,84 @@ local function getAliveMainGya(gyaSpawn)
 	return nil, nil, nil
 end
 
--- Đặt đứng đúng khoảng cách S.standDist + xịch ngang S.sideOffset; nếu đụng tường tự lùi thêm ra ngoài cho thoáng
-local function findClearSpotAtDistance(anchorPos, dirOut, sideDir, baseDist, sideOffset, myChar, gyaSpawn)
-	local excludeList = { myChar }
-	if gyaSpawn then table.insert(excludeList, gyaSpawn) end
+function F.computeCombatPlan()
+	local gyaSpawn = F.findGyakusatsuContainer()
 
-	local overlapParams = OverlapParams.new()
-	overlapParams.FilterType = Enum.RaycastFilterType.Exclude
-	overlapParams.FilterDescendantsInstances = excludeList
-
-	local rayParams = RaycastParams.new()
-	rayParams.FilterType = Enum.RaycastFilterType.Exclude
-	rayParams.FilterDescendantsInstances = excludeList
-
-	local sideShift = sideDir * sideOffset
-
-	for extra = 0, 96, 3 do
-		local d = baseDist + extra
-		local fx = anchorPos.X + dirOut.X * d + sideShift.X
-		local fz = anchorPos.Z + dirOut.Z * d + sideShift.Z
-
-		local floorHit = workspace:Raycast(Vector3.new(fx, anchorPos.Y + 35, fz), Vector3.new(0, -70, 0), rayParams)
-		local fy = floorHit and (floorHit.Position.Y + 3.1) or (anchorPos.Y + 1.5)
-
-		local blocked = false
-		for _, p in ipairs(workspace:GetPartBoundsInBox(CFrame.new(fx, fy + 2.2, fz), Vector3.new(3.2, 5.5, 3.2), overlapParams)) do
-			if p.CanCollide and p.Transparency < 0.85 then
-				local ancModel = p:FindFirstAncestorOfClass("Model")
-				if not ancModel or not ancModel:FindFirstChildOfClass("Humanoid") then
-					blocked = true
-					break
-				end
-			end
-		end
-
-		if not blocked then
-			-- Đảm bảo đứng ngoài trời (không bị kẹt trong ruột tòa nhà rỗng)
-			local skyHit = workspace:Raycast(Vector3.new(fx, fy + 2.5, fz), Vector3.new(0, 90, 0), rayParams)
-			if not skyHit then
-				return Vector3.new(fx, fy, fz), d
-			end
-		end
-	end
-
-	local fx = anchorPos.X + dirOut.X * baseDist + sideShift.X
-	local fz = anchorPos.Z + dirOut.Z * baseDist + sideShift.Z
-	local floorHit = workspace:Raycast(Vector3.new(fx, anchorPos.Y + 35, fz), Vector3.new(0, -70, 0), rayParams)
-	local fy = floorHit and (floorHit.Position.Y + 3.1) or (anchorPos.Y + 1.5)
-	return Vector3.new(fx, fy, fz), baseDist
-end
-
-local function resolveLineSpot(pairKey, posFront, posBack, myChar, gyaSpawn)
-	local cacheKey = string.format("%s_%d_%d_%d", pairKey, S.sidePref, S.standDist, S.sideOffset)
-	if S.cachedLineSpots[cacheKey] then
-		return S.cachedLineSpots[cacheKey]
-	end
-
-	-- Trục đường thẳng nối 2 cục thịt: posFront (FL/FR) <-> posBack (BL/BR)
-	local lineVec = Vector3.new(posBack.X - posFront.X, 0, posBack.Z - posFront.Z)
-	local dirBack = (lineVec.Magnitude > 1) and lineVec.Unit or Vector3.new(1, 0, 0) -- hướng Mặt Sau (+X)
-	local dirOut = (S.sidePref == 3) and (-dirBack) or dirBack
-	local anchor = (S.sidePref == 3) and posFront or posBack
-	local farSac = (S.sidePref == 3) and posBack or posFront
-
-	-- Vector vuông góc để xịch sang ngang (trái/phải nhìn từ vị trí đứng hướng về Boss)
-	local lookForward = -dirOut
-	local sideDir = Vector3.new(-lookForward.Z, 0, lookForward.X)
-
-	local standPos, actualDist = findClearSpotAtDistance(anchor, dirOut, sideDir, S.standDist, S.sideOffset, myChar, gyaSpawn)
-
-	-- Nhắm thẳng dọc trục 2 cục (giữ thẳng hàng xuyên qua 2 cục thịt)
-	local aimPos = Vector3.new(
-		farSac.X + sideDir.X * (S.sideOffset * 0.25),
-		anchor.Y,
-		farSac.Z + sideDir.Z * (S.sideOffset * 0.25)
-	)
-
-	local result = {
-		pos = standPos,
-		aim = aimPos,
-		dirOut = dirOut,
-		sideDir = sideDir,
-		actualDist = actualDist,
-	}
-	S.cachedLineSpots[cacheKey] = result
-	return result
-end
-
-local function computeBossCombatPlan(myChar, myRoot)
-	local gyaSpawn = findGyakusatsuContainer()
-
-	local sacs = {}
-	if gyaSpawn then
-		sacs.FL = getAliveSacInfo(gyaSpawn, "FL")
-		sacs.FR = getAliveSacInfo(gyaSpawn, "FR")
-		sacs.BL = getAliveSacInfo(gyaSpawn, "BL")
-		sacs.BR = getAliveSacInfo(gyaSpawn, "BR")
-	end
-
-	local mainGya, mainHum, mainHead = getAliveMainGya(gyaSpawn)
+	local fr = F.getAliveSac(gyaSpawn, "FR")
+	local br = F.getAliveSac(gyaSpawn, "BR")
+	local fl = F.getAliveSac(gyaSpawn, "FL")
+	local bl = F.getAliveSac(gyaSpawn, "BL")
+	local mainGya, mainHum, mainHead = F.getAliveMainGya(gyaSpawn)
 
 	local aliveList = {}
-	if sacs.FL then table.insert(aliveList, "FL") end
-	if sacs.FR then table.insert(aliveList, "FR") end
-	if sacs.BL then table.insert(aliveList, "BL") end
-	if sacs.BR then table.insert(aliveList, "BR") end
+	if fr then table.insert(aliveList, "FR") end
+	if br then table.insert(aliveList, "BR") end
+	if fl then table.insert(aliveList, "FL") end
+	if bl then table.insert(aliveList, "BL") end
 	if mainGya then table.insert(aliveList, "Đầu") end
 
 	if #aliveList > 0 then
-		gyaRadarLbl.Text = "Radar Gya: CÓ [" .. table.concat(aliveList, ", ") .. "]"
-		gyaRadarLbl.BackgroundColor3 = Color3.fromRGB(215, 248, 232)
-		gyaRadarLbl.TextColor3 = Color3.fromRGB(15, 115, 75)
+		UI.gyaRadarLbl.Text = "Radar Gya: CÓ [" .. table.concat(aliveList, ", ") .. "]"
+		UI.gyaRadarLbl.BackgroundColor3 = Color3.fromRGB(215, 248, 232)
+		UI.gyaRadarLbl.TextColor3 = Color3.fromRGB(15, 115, 75)
 	else
-		gyaRadarLbl.Text = "Radar Gya: KHÔNG CÓ TRONG SERVER NÀY"
-		gyaRadarLbl.BackgroundColor3 = Color3.fromRGB(245, 228, 228)
-		gyaRadarLbl.TextColor3 = Color3.fromRGB(175, 45, 45)
+		UI.gyaRadarLbl.Text = "Radar Gya: KHÔNG CÓ TRONG SERVER NÀY"
+		UI.gyaRadarLbl.BackgroundColor3 = Color3.fromRGB(245, 228, 228)
+		UI.gyaRadarLbl.TextColor3 = Color3.fromRGB(175, 45, 45)
 		return nil
 	end
 
-	local bossCenter = (mainHead and mainHead.Position) or Vector3.new(-575, 66, 272)
+	-- 1) Bên 1 (Z = 186.64) -> Thẳng hàng cặp FR + BR (Z = 202)
+	if fr or br then
+		S.lastUsedSpotPos = SPOTS.BEN_1.Pos
+		local label = (fr and br)
+			and string.format("Bên 1 [FR+BR] (%.0f | %.0f)", fr.hp, br.hp)
+			or string.format("Bên 1 [%s] (%.0f/%.0f)", (fr or br).name, (fr or br).hp, (fr or br).maxHp)
 
-	local pairsToClear = (S.pairMode == 2)
-		and { { "FL", "FR" }, { "BL", "BR" } }
-		or  { { "FL", "BL" }, { "FR", "BR" } }
-
-	-- 1) Đánh từng cặp 2 cục thịt thẳng hàng (mặc định Mặt Sau, đứng xa theo S.standDist + xịch ngang S.sideOffset)
-	for _, pairNames in ipairs(pairsToClear) do
-		local nFront, nBack = pairNames[1], pairNames[2]
-		local sFront, sBack = sacs[nFront], sacs[nBack]
-
-		if sFront or sBack then
-			local defaultDelta = (S.pairMode == 2) and Vector3.new(0, 0, -140) or Vector3.new(115, 0, 0)
-			local pFront = (sFront and sFront.pos) or S.lastKnownSacPos[nFront] or (sBack and (sBack.pos - defaultDelta))
-			local pBack  = (sBack and sBack.pos)   or S.lastKnownSacPos[nBack]  or (sFront and (sFront.pos + defaultDelta))
-
-			local pairKey = nFront .. "_" .. nBack
-			local spotData = resolveLineSpot(pairKey, pFront, pBack, myChar, gyaSpawn)
-			S.lastPairSpot = spotData.pos
-			S.lastPairDirOut = spotData.dirOut
-
-			local sideTag = (S.sidePref == 3) and "Trước" or "Sau"
-			local label
-			if sFront and sBack then
-				label = string.format("%s [%s+%s] (%.0f | %.0f)", sideTag, nFront, nBack, sFront.hp, sBack.hp)
-			else
-				local aliveSac = sFront or sBack
-				label = string.format("%s [%s] (%.0f/%.0f)", sideTag, aliveSac.name, aliveSac.hp, aliveSac.maxHp)
-			end
-
-			return {
-				label = label,
-				desiredPos = spotData.pos,
-				aimPos = spotData.aim,
-				dirOut = spotData.dirOut,
-				bossCenter = bossCenter,
-				isHead = false,
-			}
-		end
+		return {
+			label = label,
+			desiredPos = SPOTS.BEN_1.Pos,
+			lookDir = SPOTS.BEN_1.Look,
+			camLookDir = SPOTS.BEN_1.CamLook,
+			aimPoint = nil,
+		}
 	end
 
-	-- 2) Khi 4 cục thịt chết hết -> Đánh đầu Boss (Gyakusatsu) sau cùng
+	-- 2) Bên 2 (Z = 357.33) -> Thẳng hàng cặp FL + BL (Z = 342)
+	if fl or bl then
+		S.lastUsedSpotPos = SPOTS.BEN_2.Pos
+		local label = (fl and bl)
+			and string.format("Bên 2 [FL+BL] (%.0f | %.0f)", fl.hp, bl.hp)
+			or string.format("Bên 2 [%s] (%.0f/%.0f)", (fl or bl).name, (fl or bl).hp, (fl or bl).maxHp)
+
+		return {
+			label = label,
+			desiredPos = SPOTS.BEN_2.Pos,
+			lookDir = SPOTS.BEN_2.Look,
+			camLookDir = SPOTS.BEN_2.CamLook,
+			aimPoint = nil,
+		}
+	end
+
+	-- 3) Đánh Đầu Boss sau cùng (đứng nguyên tại chỗ cuối hoặc trượt ra giữa trục X = -400.88)
 	if mainGya and mainHum and mainHead then
 		local headPos = mainHead.Position
-		local dirOut = (S.sidePref == 3) and Vector3.new(-1, 0, 0) or Vector3.new(1, 0, 0)
-		local lookForward = -dirOut
-		local sideDir = Vector3.new(-lookForward.Z, 0, lookForward.X)
-
 		local standPos
-		if S.stayAtSpotForHead and S.lastPairSpot then
-			standPos = S.lastPairSpot
+		if S.stayAtSpotForHead then
+			standPos = S.lastUsedSpotPos or SPOTS.BEN_2.Pos
 		else
-			-- Trượt sang ngang vào đúng trục giữa đầu Boss ở khoảng cách xa S.standDist
-			local headDist = math.max(S.standDist, 85)
-			standPos = findClearSpotAtDistance(headPos, dirOut, sideDir, headDist, S.sideOffset, myChar, gyaSpawn)
-			S.lastPairSpot = standPos
+			standPos = SPOTS.CENTER_HEAD.Pos
 		end
+
+		local toHead = Vector3.new(headPos.X - standPos.X, 0, headPos.Z - standPos.Z)
+		local flatDir = (toHead.Magnitude > 0.1) and toHead.Unit or Vector3.new(-1, 0, 0)
 
 		return {
 			label = string.format("Đầu Boss Gya (%.0f/%.0f)", mainHum.Health, mainHum.MaxHealth),
 			desiredPos = standPos,
-			aimPos = headPos,
-			dirOut = dirOut,
-			bossCenter = headPos,
-			isHead = true,
+			lookDir = flatDir,
+			camLookDir = flatDir,
+			aimPoint = headPos,
 		}
 	end
 
@@ -1185,9 +1070,9 @@ local function computeBossCombatPlan(myChar, myRoot)
 end
 
 -- =========================================================================
--- HOP SERVER TÌM GYAKUSATSU (CHỐNG RATE-LIMIT)
+-- 5) HOP SERVER TÌM GYAKUSATSU
 -- =========================================================================
-local function httpGetJson(url)
+function F.httpGetJson(url)
 	local reqFunc = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
 	local body = nil
 	if reqFunc then
@@ -1207,39 +1092,39 @@ local function httpGetJson(url)
 	return okDec and data or nil
 end
 
-local function tryTeleportNext()
+function F.tryTeleportNext()
 	local nextId = table.remove(S.serverQueue, 1)
 	if not nextId then
 		S.isHopping = false
 		S.nextHopRetryAt = os.clock() + 4.5
-		statusLbl.Text = "Hết DS server, chờ 4.5s quét lại..."
+		UI.statusLbl.Text = "Hết DS server, chờ 4.5s quét lại..."
 		return
 	end
 	S.visitedJobs[nextId] = true
-	statusLbl.Text = "Đang chuyển sang server mới..."
+	UI.statusLbl.Text = "Đang chuyển sang server mới..."
 	local ok = pcall(function()
 		TeleportService:TeleportToPlaceInstance(game.PlaceId, nextId, player)
 	end)
 	if not ok then
-		task.delay(0.8, tryTeleportNext)
+		task.delay(0.8, F.tryTeleportNext)
 	end
 end
 
 TeleportService.TeleportInitFailed:Connect(function(plr)
 	if plr ~= player or not S.isHopping then return end
-	statusLbl.Text = "SV đầy/lỗi, đổi SV kế tiếp..."
-	task.delay(0.8, tryTeleportNext)
+	UI.statusLbl.Text = "SV đầy/lỗi, đổi SV kế tiếp..."
+	task.delay(0.8, F.tryTeleportNext)
 end)
 
-local function startServerHop(isManual)
+function F.startServerHop(isManual)
 	local now = os.clock()
 	if S.isHopping then return end
 	if not isManual and now < S.nextHopRetryAt then return end
 
 	S.isHopping = true
 	S.serverQueue = {}
-	stopHoldingF()
-	statusLbl.Text = "Đang tải danh sách server..."
+	F.stopHoldingF()
+	UI.statusLbl.Text = "Đang tải danh sách server..."
 
 	task.spawn(function()
 		local cursor = ""
@@ -1251,7 +1136,7 @@ local function startServerHop(isManual)
 			if cursor ~= "" then
 				url = url .. "&cursor=" .. HttpService:UrlEncode(cursor)
 			end
-			local data = httpGetJson(url)
+			local data = F.httpGetJson(url)
 			if not data or type(data.data) ~= "table" then break end
 
 			for _, sv in ipairs(data.data) do
@@ -1274,7 +1159,7 @@ local function startServerHop(isManual)
 			S.visitedJobs = { [game.JobId] = true }
 			S.isHopping = false
 			S.nextHopRetryAt = os.clock() + 4.5
-			statusLbl.Text = "API rate-limit / chưa thấy SV, thử lại sau 4.5s..."
+			UI.statusLbl.Text = "API rate-limit / chưa thấy SV, thử lại sau 4.5s..."
 			return
 		end
 
@@ -1283,14 +1168,14 @@ local function startServerHop(isManual)
 			S.serverQueue[i], S.serverQueue[j] = S.serverQueue[j], S.serverQueue[i]
 		end
 
-		tryTeleportNext()
+		F.tryTeleportNext()
 	end)
 end
 
 -- =========================================================================
--- VÒNG LẶP CHÍNH & RESET ĐÚNG 1 LẦN MỖI KHI CHẾT / HỒI SINH
+-- 6) VÒNG LẶP CHÍNH & RESET KHI CHẾT / HỒI SINH
 -- =========================================================================
-local function setCharacterNoclip(enable)
+function F.setCharacterNoclip(enable)
 	local char = player.Character
 	if not char then return end
 	for _, part in ipairs(char:GetDescendants()) do
@@ -1300,14 +1185,14 @@ local function setCharacterNoclip(enable)
 	end
 end
 
-local function resetLifeGearFlags()
-	stopHoldingF()
+function F.resetLifeGearFlags()
+	F.stopHoldingF()
 	S.weaponDoneThisLife = false
 	S.maskDoneThisLife = false
 	S.equipAttempts = 0
 	S.maskAttempts = 0
 	S.maskBaselineTaken = false
-	S.preMaskHeadParts = 0
+	S.preMaskVisibleParts = 0
 	S.preMaskBillboardText = ""
 	S.preMaskCharChildren = {}
 	S.inGameSince = nil
@@ -1319,40 +1204,15 @@ local function resetLifeGearFlags()
 	S.noclipActive = false
 end
 
-player.CharacterAdded:Connect(resetLifeGearFlags)
+player.CharacterAdded:Connect(F.resetLifeGearFlags)
 
--- Tính điểm di chuyển tiếp theo: ưu tiên trượt xịch sang ngang ngoài hành lang an toàn thay vì bay chéo đâm vào Boss
-local function getSafeSlideWaypoint(myPos, desiredPos, dirOut, bossCenter)
-	local myDepth = Vector3.new(myPos.X - bossCenter.X, 0, myPos.Z - bossCenter.Z):Dot(dirOut)
-	local goalDepth = Vector3.new(desiredPos.X - bossCenter.X, 0, desiredPos.Z - bossCenter.Z):Dot(dirOut)
-
-	local flatDelta = Vector3.new(desiredPos.X - myPos.X, 0, desiredPos.Z - myPos.Z)
-	local depthDiff = math.abs(goalDepth - myDepth)
-	local lateralVec = flatDelta - dirOut * (flatDelta:Dot(dirOut))
-	local lateralDist = lateralVec.Magnitude
-
-	-- Nếu đang ở gần khu vực boss và cần di chuyển ngang sang cặp kia -> lùi ra độ sâu an toàn trước rồi trượt ngang song song
-	if lateralDist > 25 and myDepth < (goalDepth - 8) and myDepth > -20 then
-		return myPos + dirOut * (goalDepth - myDepth)
-	end
-	if lateralDist > 25 and myDepth > (goalDepth + 8) and depthDiff > 10 then
-		-- Giữ độ sâu ngoài cùng trong lúc trượt ngang sang cặp bên kia, tới đúng hàng ngang rồi mới tiến nhẹ vào
-		return Vector3.new(
-			desiredPos.X + dirOut.X * (myDepth - goalDepth),
-			desiredPos.Y,
-			desiredPos.Z + dirOut.Z * (myDepth - goalDepth)
-		)
-	end
-	return desiredPos
-end
-
-local function stepMainLoop(dt)
+function F.stepMainLoop(dt)
 	local now = os.clock()
 
-	-- Bước 1: Tự chọn bên CCG vào game
-	if handleAutoSelectCCG() then
+	-- Bước 1: Tự chọn phe CCG
+	if F.handleAutoSelectCCG() then
 		S.inGameSince = nil
-		stopHoldingF()
+		F.stopHoldingF()
 		return
 	end
 
@@ -1362,10 +1222,10 @@ local function stepMainLoop(dt)
 
 	if not char or not hum or not myRoot or hum.Health <= 0 then
 		if S.maskDoneThisLife or S.weaponDoneThisLife or S.isHoldingF then
-			resetLifeGearFlags()
+			F.resetLifeGearFlags()
 		end
 		if S.autoGyaEnabled then
-			statusLbl.Text = "Đang chờ nhân vật hồi sinh..."
+			UI.statusLbl.Text = "Đang chờ nhân vật hồi sinh..."
 		end
 		return
 	end
@@ -1374,97 +1234,95 @@ local function stepMainLoop(dt)
 		S.inGameSince = now
 	end
 
-	-- Bước 2: Rút vũ khí (1) -> Đeo mặt nạ (M) (cùng cơ chế xác nhận, xong là khóa)
-	ensureWeaponAndMaskOncePerLife()
+	-- Bước 2: Rút vũ khí (1) -> Đeo mặt nạ (M) (mỗi mạng 1 lần)
+	F.ensureWeaponAndMaskOncePerLife()
 
-	local plan = computeBossCombatPlan(char, myRoot)
+	local plan = F.computeCombatPlan()
 
 	if not S.autoGyaEnabled then
-		stopHoldingF()
+		F.stopHoldingF()
 		if S.noclipActive then
 			S.noclipActive = false
-			setCharacterNoclip(false)
+			F.setCharacterNoclip(false)
 		end
 		return
 	end
 
-	-- Bước 3: Bay / Trượt xịch sang ngang trên đường thẳng xa -> Giữ lì F -> Auto Hop
+	-- Bước 3: Bay chuẩn tới BEN_1 -> BEN_2 -> Đầu Boss & giữ lì F
 	if plan then
 		S.gyaWasAlive = true
 		S.gyaDiedAt = 0
 
 		local desiredPos = plan.desiredPos
-		local aimPos = plan.aimPos
-		local fullDist = (desiredPos - myRoot.Position).Magnitude
+		local lookDir = plan.lookDir
+		local toGoal = desiredPos - myRoot.Position
+		local dist = toGoal.Magnitude
 
-		local tags = (isWeaponEquipped() and " [VK]" or "")
-			.. ((S.maskDoneThisLife or isMaskEquipped()) and " [Mask]" or "")
+		local tags = (F.isWeaponEquipped() and " [VK]" or "")
+			.. ((S.maskDoneThisLife or F.isMaskEquipped()) and " [Mask]" or "")
 			.. (S.isHoldingF and (" [Giữ " .. S.holdKeyStr .. "]") or "")
 
-		if fullDist > 32 then
-			-- Đổi sang cặp bên kia hoặc bay từ xa tới -> tạm nhả F & trượt sang ngang an toàn
-			stopHoldingF()
+		if dist > 20 then
+			-- Đang bay từ xa hoặc trượt ngang từ Bên 1 -> Bên 2
+			F.stopHoldingF()
 			S.arrivedAtSpotAt = nil
 			S.noclipActive = true
-			setCharacterNoclip(true)
+			F.setCharacterNoclip(true)
 			myRoot.AssemblyLinearVelocity = Vector3.zero
 			myRoot.AssemblyAngularVelocity = Vector3.zero
 			hum.AutoRotate = false
 
-			local moveTarget = getSafeSlideWaypoint(myRoot.Position, desiredPos, plan.dirOut, plan.bossCenter)
-			local toMove = moveTarget - myRoot.Position
-			local step = math.min(toMove.Magnitude, S.flySpeed * dt)
-			local nextPos = (toMove.Magnitude > 0.05) and (myRoot.Position + toMove.Unit * step) or desiredPos
-			myRoot.CFrame = CFrame.lookAt(nextPos, Vector3.new(aimPos.X, nextPos.Y, aimPos.Z))
-			statusLbl.Text = string.format("Xịch/Bay tới %s (%.0fm)%s", plan.label, fullDist, tags)
-		elseif fullDist > 1.8 then
-			-- Xịch sang ngang cự ly ngắn (bấm ◄/► hoặc bị đẩy nhẹ) -> trượt mượt KHÔNG NHẢ F
-			S.noclipActive = true
-			setCharacterNoclip(true)
-			myRoot.AssemblyLinearVelocity = Vector3.zero
-			myRoot.AssemblyAngularVelocity = Vector3.zero
-			hum.AutoRotate = false
-
-			local toGoal = desiredPos - myRoot.Position
-			local step = math.min(fullDist, math.max(S.flySpeed * 0.65, 120) * dt)
+			local step = math.min(dist, S.flySpeed * dt)
 			local nextPos = myRoot.Position + (toGoal.Unit * step)
-			myRoot.CFrame = CFrame.lookAt(nextPos, Vector3.new(aimPos.X, nextPos.Y, aimPos.Z))
-			statusLbl.Text = string.format("Xịch ngang %s%s", plan.label, tags)
+			myRoot.CFrame = CFrame.lookAt(nextPos, nextPos + lookDir)
+			UI.statusLbl.Text = string.format("Bay tới %s (%.0fm)%s", plan.label, dist, tags)
+		elseif dist > 1.5 then
+			-- Kéo nhẹ về đúng tọa độ nếu bị đẩy, KHÔNG nhả F
+			S.noclipActive = true
+			F.setCharacterNoclip(true)
+			myRoot.AssemblyLinearVelocity = Vector3.zero
+			myRoot.AssemblyAngularVelocity = Vector3.zero
+			hum.AutoRotate = false
+
+			local step = math.min(dist, S.flySpeed * dt)
+			local nextPos = myRoot.Position + (toGoal.Unit * step)
+			myRoot.CFrame = CFrame.lookAt(nextPos, nextPos + lookDir)
+			UI.statusLbl.Text = string.format("Giữ vị trí %s%s", plan.label, tags)
 			if S.isHoldingF then
-				maintainHoldF(hum)
+				F.maintainHoldF(hum)
 			end
 		else
-			-- Đã đứng chuẩn trên đường thẳng xa -> giữ lì F (không ngắt khi chồi đất)
+			-- Đứng đúng tọa độ chuẩn & khóa hướng nhìn + camera
 			if not S.arrivedAtSpotAt then
 				S.arrivedAtSpotAt = now
 			end
 			if S.noclipActive then
 				S.noclipActive = false
-				setCharacterNoclip(false)
+				F.setCharacterNoclip(false)
 			end
 			myRoot.AssemblyLinearVelocity = Vector3.zero
 			myRoot.AssemblyAngularVelocity = Vector3.zero
 			hum.AutoRotate = false
-			myRoot.CFrame = CFrame.lookAt(desiredPos, Vector3.new(aimPos.X, desiredPos.Y, aimPos.Z))
+			myRoot.CFrame = CFrame.lookAt(desiredPos, desiredPos + lookDir)
 
 			if S.lockCamToTarget and camera then
-				local flatDir = Vector3.new(aimPos.X - desiredPos.X, 0, aimPos.Z - desiredPos.Z)
-				if flatDir.Magnitude > 0.1 then
-					flatDir = flatDir.Unit
-					local camPos = desiredPos - flatDir * 14 + Vector3.new(0, 6, 0)
-					camera.CFrame = CFrame.lookAt(camPos, Vector3.new(aimPos.X, aimPos.Y + 1, aimPos.Z))
-				end
+				local camDir = plan.camLookDir
+				local camPos = desiredPos - camDir * 14 + Vector3.new(0, 5.5, 0)
+				local focusPos = plan.aimPoint
+					and Vector3.new(plan.aimPoint.X, plan.aimPoint.Y + 1.5, plan.aimPoint.Z)
+					or (desiredPos + camDir * 120 + Vector3.new(0, 1.5, 0))
+				camera.CFrame = CFrame.lookAt(camPos, focusPos)
 			end
 
-			statusLbl.Text = string.format("%s%s", plan.label, tags)
-			maintainHoldF(hum)
+			UI.statusLbl.Text = string.format("%s%s", plan.label, tags)
+			F.maintainHoldF(hum)
 		end
 	else
-		stopHoldingF()
+		F.stopHoldingF()
 		S.arrivedAtSpotAt = nil
 		if S.noclipActive then
 			S.noclipActive = false
-			setCharacterNoclip(false)
+			F.setCharacterNoclip(false)
 			hum.AutoRotate = true
 		end
 
@@ -1472,31 +1330,31 @@ local function stepMainLoop(dt)
 			if S.gyaDiedAt == 0 then S.gyaDiedAt = now end
 			local waitLeft = S.postKillDelay - (now - S.gyaDiedAt)
 			if waitLeft > 0 then
-				statusLbl.Text = string.format("Đã hạ Gya! Đợi nhận thưởng (%.1fs)...", waitLeft)
+				UI.statusLbl.Text = string.format("Đã hạ Gya! Đợi nhận thưởng (%.1fs)...", waitLeft)
 				return
 			elseif S.autoHopEnabled then
-				startServerHop(false)
+				F.startServerHop(false)
 				return
 			else
-				statusLbl.Text = "Gya đã chết. Bật Auto Hop để đổi SV."
+				UI.statusLbl.Text = "Gya đã chết. Bật Auto Hop để đổi SV."
 			end
 		else
 			local elapsed = now - S.inGameSince
 			if elapsed < S.noGyaWaitSeconds then
-				statusLbl.Text = string.format("Đang quét Gya trong SV (%.1fs)...", S.noGyaWaitSeconds - elapsed)
+				UI.statusLbl.Text = string.format("Đang quét Gya trong SV (%.1fs)...", S.noGyaWaitSeconds - elapsed)
 			elseif S.autoHopEnabled then
-				startServerHop(false)
+				F.startServerHop(false)
 			else
-				statusLbl.Text = "SV không có Gya (Bật Auto Hop để đổi SV)."
+				UI.statusLbl.Text = "SV không có Gya (Bật Auto Hop để đổi SV)."
 			end
 		end
 	end
 end
 
 RunService.Heartbeat:Connect(function(dt)
-	local ok, err = pcall(stepMainLoop, dt)
+	local ok, err = pcall(F.stepMainLoop, dt)
 	if not ok then
-		statusLbl.Text = "Lỗi: " .. string.sub(tostring(err), 1, 90)
+		UI.statusLbl.Text = "Lỗi: " .. string.sub(tostring(err), 1, 90)
 	end
 end)
 
@@ -1534,53 +1392,53 @@ local function makeDraggable(handle, targetFrame, onClick)
 	end)
 end
 
-makeDraggable(header, panel, nil)
-makeDraggable(miniBtn, miniBtn, function()
-	panel.Visible = true
-	miniBtn.Visible = false
+makeDraggable(UI.header, UI.panel, nil)
+makeDraggable(UI.miniBtn, UI.miniBtn, function()
+	UI.panel.Visible = true
+	UI.miniBtn.Visible = false
 end)
 
-minBtn.MouseButton1Click:Connect(function()
-	panel.Visible = false
-	miniBtn.Visible = true
+UI.minBtn.MouseButton1Click:Connect(function()
+	UI.panel.Visible = false
+	UI.miniBtn.Visible = true
 end)
 
-huntBtn.MouseButton1Click:Connect(function()
+UI.huntBtn.MouseButton1Click:Connect(function()
 	S.autoGyaEnabled = not S.autoGyaEnabled
-	huntBtn.Text = S.autoGyaEnabled and "Săn Gya: ON" or "Săn Gya: OFF"
-	huntBtn.BackgroundColor3 = S.autoGyaEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
+	UI.huntBtn.Text = S.autoGyaEnabled and "Săn Gya: ON" or "Săn Gya: OFF"
+	UI.huntBtn.BackgroundColor3 = S.autoGyaEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
 	if not S.autoGyaEnabled then
-		stopHoldingF()
-		statusLbl.Text = "Trạng thái: Đã dừng"
+		F.stopHoldingF()
+		UI.statusLbl.Text = "Trạng thái: Đã dừng"
 	end
 end)
 
-autoHopBtn.MouseButton1Click:Connect(function()
+UI.autoHopBtn.MouseButton1Click:Connect(function()
 	S.autoHopEnabled = not S.autoHopEnabled
-	autoHopBtn.Text = S.autoHopEnabled and "Auto Hop: ON" or "Auto Hop: OFF"
-	autoHopBtn.BackgroundColor3 = S.autoHopEnabled and Color3.fromRGB(210, 75, 55) or Color3.fromRGB(130, 145, 175)
+	UI.autoHopBtn.Text = S.autoHopEnabled and "Auto Hop: ON" or "Auto Hop: OFF"
+	UI.autoHopBtn.BackgroundColor3 = S.autoHopEnabled and Color3.fromRGB(210, 75, 55) or Color3.fromRGB(130, 145, 175)
 end)
 
-ccgBtn.MouseButton1Click:Connect(function()
+UI.ccgBtn.MouseButton1Click:Connect(function()
 	S.autoSelectCCG = not S.autoSelectCCG
-	ccgBtn.Text = S.autoSelectCCG and "Auto CCG: ON" or "Auto CCG: OFF"
-	ccgBtn.BackgroundColor3 = S.autoSelectCCG and Color3.fromRGB(30, 110, 230) or Color3.fromRGB(130, 145, 175)
+	UI.ccgBtn.Text = S.autoSelectCCG and "Auto CCG: ON" or "Auto CCG: OFF"
+	UI.ccgBtn.BackgroundColor3 = S.autoSelectCCG and Color3.fromRGB(30, 110, 230) or Color3.fromRGB(130, 145, 175)
 end)
 
-equipToggleBtn.MouseButton1Click:Connect(function()
+UI.equipToggleBtn.MouseButton1Click:Connect(function()
 	S.autoEquipEnabled = not S.autoEquipEnabled
-	equipToggleBtn.Text = S.autoEquipEnabled and "Rút VK: ON" or "Rút VK: OFF"
-	equipToggleBtn.BackgroundColor3 = S.autoEquipEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
+	UI.equipToggleBtn.Text = S.autoEquipEnabled and "Rút VK: ON" or "Rút VK: OFF"
+	UI.equipToggleBtn.BackgroundColor3 = S.autoEquipEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
 	if S.autoEquipEnabled then
 		S.weaponDoneThisLife = false
 		S.equipAttempts = 0
 	end
 end)
 
-maskToggleBtn.MouseButton1Click:Connect(function()
+UI.maskToggleBtn.MouseButton1Click:Connect(function()
 	S.autoMaskEnabled = not S.autoMaskEnabled
-	maskToggleBtn.Text = S.autoMaskEnabled and "Mask: ON" or "Mask: OFF"
-	maskToggleBtn.BackgroundColor3 = S.autoMaskEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
+	UI.maskToggleBtn.Text = S.autoMaskEnabled and "Mask: ON" or "Mask: OFF"
+	UI.maskToggleBtn.BackgroundColor3 = S.autoMaskEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
 	if S.autoMaskEnabled then
 		S.maskDoneThisLife = false
 		S.maskAttempts = 0
@@ -1588,86 +1446,50 @@ maskToggleBtn.MouseButton1Click:Connect(function()
 	end
 end)
 
-holdFBtn.MouseButton1Click:Connect(function()
+UI.holdFBtn.MouseButton1Click:Connect(function()
 	S.holdFEnabled = not S.holdFEnabled
-	holdFBtn.Text = S.holdFEnabled and ("Giữ lì " .. S.holdKeyStr .. ": ON") or ("Giữ lì " .. S.holdKeyStr .. ": OFF")
-	holdFBtn.BackgroundColor3 = S.holdFEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
-	if not S.holdFEnabled then stopHoldingF() end
+	UI.holdFBtn.Text = S.holdFEnabled and ("Giữ lì " .. S.holdKeyStr .. ": ON") or ("Giữ lì " .. S.holdKeyStr .. ": OFF")
+	UI.holdFBtn.BackgroundColor3 = S.holdFEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
+	if not S.holdFEnabled then F.stopHoldingF() end
 end)
 
-weaponKeyBox.FocusLost:Connect(function()
-	local k = string.upper(weaponKeyBox.Text):gsub("%s+", "")
+UI.weaponKeyBox.FocusLost:Connect(function()
+	local k = string.upper(UI.weaponKeyBox.Text):gsub("%s+", "")
 	S.weaponKeyStr = KEY_MAP[k] and k or "1"
-	weaponKeyBox.Text = S.weaponKeyStr
+	UI.weaponKeyBox.Text = S.weaponKeyStr
 	S.weaponDoneThisLife = false
 	S.equipAttempts = 0
 end)
 
-maskKeyBox.FocusLost:Connect(function()
-	local k = string.upper(maskKeyBox.Text):gsub("%s+", "")
+UI.maskKeyBox.FocusLost:Connect(function()
+	local k = string.upper(UI.maskKeyBox.Text):gsub("%s+", "")
 	S.maskKeyStr = KEY_MAP[k] and k or "M"
-	maskKeyBox.Text = S.maskKeyStr
+	UI.maskKeyBox.Text = S.maskKeyStr
 	S.maskDoneThisLife = false
 	S.maskAttempts = 0
 	S.maskBaselineTaken = false
 end)
 
-holdKeyBox.FocusLost:Connect(function()
-	stopHoldingF()
+UI.holdKeyBox.FocusLost:Connect(function()
+	F.stopHoldingF()
 	S.knownFAnimId = nil
-	local k = string.upper(holdKeyBox.Text):gsub("%s+", "")
+	local k = string.upper(UI.holdKeyBox.Text):gsub("%s+", "")
 	S.holdKeyStr = KEY_MAP[k] and k or "F"
-	holdKeyBox.Text = S.holdKeyStr
-	holdFBtn.Text = S.holdFEnabled and ("Giữ lì " .. S.holdKeyStr .. ": ON") or ("Giữ lì " .. S.holdKeyStr .. ": OFF")
+	UI.holdKeyBox.Text = S.holdKeyStr
+	UI.holdFBtn.Text = S.holdFEnabled and ("Giữ lì " .. S.holdKeyStr .. ": ON") or ("Giữ lì " .. S.holdKeyStr .. ": OFF")
 end)
 
-pairModeBtn.MouseButton1Click:Connect(function()
-	S.pairMode = (S.pairMode == 1) and 2 or 1
-	S.cachedLineSpots = {}
-	S.lastPairSpot = nil
-	pairModeBtn.Text = (S.pairMode == 1) and "Cặp: FL-BL | FR-BR" or "Cặp: FL-FR | BL-BR"
-end)
-
-sidePrefBtn.MouseButton1Click:Connect(function()
-	S.sidePref = (S.sidePref == 2) and 3 or 2
-	S.cachedLineSpots = {}
-	S.lastPairSpot = nil
-	sidePrefBtn.Text = (S.sidePref == 2) and "Mặt: Sau (BL/BR)" or "Mặt: Trước (FL/FR)"
-	sidePrefBtn.BackgroundColor3 = (S.sidePref == 2) and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(210, 95, 45)
-end)
-
-local function updateStandDist(val)
-	S.standDist = math.clamp(math.floor(val + 0.5), 25, 260)
-	distBox.Text = tostring(S.standDist)
-	S.cachedLineSpots = {}
-end
-
-distMinusBtn.MouseButton1Click:Connect(function() updateStandDist(S.standDist - 10) end)
-distPlusBtn.MouseButton1Click:Connect(function() updateStandDist(S.standDist + 10) end)
-distBox.FocusLost:Connect(function() updateStandDist(tonumber(distBox.Text) or 95) end)
-
-local function updateSideOffset(val)
-	S.sideOffset = math.clamp(math.floor(val + 0.5), -80, 80)
-	sideBox.Text = tostring(S.sideOffset)
-	S.cachedLineSpots = {}
-end
-
-sideLeftBtn.MouseButton1Click:Connect(function() updateSideOffset(S.sideOffset - 8) end)
-sideRightBtn.MouseButton1Click:Connect(function() updateSideOffset(S.sideOffset + 8) end)
-sideZeroBtn.MouseButton1Click:Connect(function() updateSideOffset(0) end)
-sideBox.FocusLost:Connect(function() updateSideOffset(tonumber(sideBox.Text) or 0) end)
-
-headModeBtn.MouseButton1Click:Connect(function()
+UI.headModeBtn.MouseButton1Click:Connect(function()
 	S.stayAtSpotForHead = not S.stayAtSpotForHead
-	headModeBtn.Text = S.stayAtSpotForHead and "Đầu: Đứng yên" or "Đầu: Thẳng tâm"
-	headModeBtn.BackgroundColor3 = S.stayAtSpotForHead and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(30, 110, 230)
+	UI.headModeBtn.Text = S.stayAtSpotForHead and "Đầu: Đứng tại chỗ" or "Đầu: Trượt ra giữa"
+	UI.headModeBtn.BackgroundColor3 = S.stayAtSpotForHead and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(30, 110, 230)
 end)
 
-speedBox.FocusLost:Connect(function()
-	S.flySpeed = math.clamp(tonumber(speedBox.Text) or 280, 60, 600)
-	speedBox.Text = tostring(S.flySpeed)
+UI.speedBox.FocusLost:Connect(function()
+	S.flySpeed = math.clamp(tonumber(UI.speedBox.Text) or 280, 60, 600)
+	UI.speedBox.Text = tostring(S.flySpeed)
 end)
 
-hopNowBtn.MouseButton1Click:Connect(function()
-	startServerHop(true)
+UI.hopNowBtn.MouseButton1Click:Connect(function()
+	F.startServerHop(true)
 end)
