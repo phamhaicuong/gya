@@ -90,7 +90,7 @@ local S = {
 	-- Ưu tiên Hop: 1 = Ping ổn (<=180ms) + Ít người | 2 = Ping thấp trước | 3 = Ít người trước
 	hopPriority = 1,
 	goodPingThreshold = 180,
-	revisitMinutes = 12, -- Nhớ server đã ghé trong 12 phút (khớp chu kỳ 10-15p spawn Gya)
+	revisitMinutes = 12,
 	historyFileName = "GyaVisitedServers_" .. tostring(game.PlaceId) .. ".json",
 
 	-- Đánh Đầu Boss & Tốc độ bay/tween chuẩn 250
@@ -98,11 +98,13 @@ local S = {
 	lastUsedSpotPos = nil,
 	flySpeed = 250,
 
-	-- Trạng thái giữ lì F
+	-- Trạng thái giữ lì F (tối ưu khởi động nhanh ngay lần đầu tới Bên 1)
 	isHoldingF = false,
 	isRepressingF = false,
 	fPressTime = 0,
 	arrivedAtSpotAt = nil,
+	nearCombatSpot = false,
+	firstCastRetryCount = 0,
 	idleAnimIds = {},
 	knownFAnimId = nil,
 	activeFAnimId = nil,
@@ -115,7 +117,7 @@ local S = {
 	heavyStunRecoverAt = 0,
 	prevWeaponEquipped = false,
 
-	-- Rút vũ khí & Đeo mặt nạ (chắc chắn 100% mỗi mạng sống)
+	-- Rút vũ khí & Đeo mặt nạ (hoàn tất sớm trong lúc bay)
 	weaponDoneThisLife = false,
 	maskDoneThisLife = false,
 	weaponReadyAt = 0,
@@ -137,7 +139,7 @@ local S = {
 	lastTeamTry = 0,
 	teamTryCount = 0,
 
-	-- Thời gian chờ & Hop Server tốc độ cao (có Pre-fetch + Lưu file chống lặp SV)
+	-- Thời gian chờ & Hop Server tốc độ cao (Pre-fetch + Lưu file chống lặp SV)
 	inGameSince = nil,
 	noGyaWaitSeconds = 2.5,
 	postKillDelay = 2.2,
@@ -147,7 +149,7 @@ local S = {
 	isFetchingServers = false,
 	prefetchedAt = 0,
 	nextHopRetryAt = 0,
-	visitedMap = {}, -- [JobId] = os.time() (lưu ra file giữa các lần hop)
+	visitedMap = {},
 	serverQueue = {},
 
 	noclipActive = false,
@@ -219,7 +221,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -44, 1, 0)
 titleLbl.Position = UDim2.new(0, 10, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "AUTO GYA FULL (SMART HOP + 250)"
+titleLbl.Text = "AUTO GYA FULL (INSTANT F + HOP)"
 titleLbl.TextColor3 = Color3.new(1, 1, 1)
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 11
@@ -397,7 +399,6 @@ function F.loadVisitedServers()
 		end
 	end
 	F.pruneVisitedMap()
-	-- Ghi nhận ngay server hiện tại vào lịch sử
 	if game.JobId and game.JobId ~= "" then
 		S.visitedMap[tostring(game.JobId)] = os.time()
 		F.saveVisitedServers()
@@ -413,7 +414,7 @@ function F.markServerVisited(jobId)
 end
 
 -- =========================================================================
--- 0) FIX LAG ĐỒ HỌA NHỰA (SMOOTHPLASTIC) — CHẠY NGAY KHI MỞ SCRIPT
+-- 0) FIX LAG ĐỒ HỌA NHỰA (GIẢM TẢI LÚC ĐÁP XUỐNG CHỐNG TRỄ PHÍM F)
 -- =========================================================================
 function F.isInsideAnyPlayerChar(inst)
 	local curr = inst
@@ -515,8 +516,12 @@ function F.applyPlasticFixLag()
 		local list = workspace:GetDescendants()
 		for i = 1, #list do
 			if not S.fixLagEnabled then break end
+			-- Nhường CPU đúng lúc nhân vật vừa đáp xuống để kích hoạt chiêu F tức thì
+			if S.arrivedAtSpotAt and (os.clock() - S.arrivedAtSpotAt) < 2.0 then
+				task.wait(0.25)
+			end
 			F.optimizeObjectPlastic(list[i])
-			if (i % 350) == 0 then
+			if (i % 120) == 0 then
 				task.wait()
 			end
 		end
@@ -546,7 +551,7 @@ function F.pressPCKey(keyCode)
 	if VirtualInputManager then
 		local ok = pcall(function()
 			VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
-			task.delay(0.07, function()
+			task.delay(0.06, function()
 				pcall(function() VirtualInputManager:SendKeyEvent(false, keyCode, false, game) end)
 			end)
 		end)
@@ -555,7 +560,7 @@ function F.pressPCKey(keyCode)
 	if keypress then
 		pcall(function()
 			keypress(keyCode.Value)
-			task.delay(0.07, function()
+			task.delay(0.06, function()
 				if keyrelease then pcall(keyrelease, keyCode.Value) end
 			end)
 		end)
@@ -766,7 +771,7 @@ function F.handleAutoSelectCCG()
 end
 
 -- =========================================================================
--- 2) RÚT VŨ KHÍ (1) & ĐEO MASK (M) KHÔNG BAO GIỜ QUÊN
+-- 2) RÚT VŨ KHÍ (1) & ĐEO MASK (M) SỚM TRONG LÚC BAY (KHÔNG ĐỤNG NHỊP F)
 -- =========================================================================
 function F.hasVisibleParts(container)
 	if not container then return false end
@@ -875,7 +880,7 @@ function F.isMaskEquipped()
 		end
 	end
 
-	if S.maskBaselineTaken and S.maskAttempts >= 1 and (os.clock() - S.lastMaskTry) >= 0.45 then
+	if S.maskBaselineTaken and S.maskAttempts >= 1 and (os.clock() - S.lastMaskTry) >= 0.40 then
 		if F.countNonWeaponVisibleParts(char) > S.preMaskVisibleParts then
 			return true
 		end
@@ -904,12 +909,14 @@ function F.ensureWeaponAndMaskOncePerLife()
 	local char = player.Character
 	if not char or not S.inGameSince then return end
 
+	-- Rút vũ khí sớm ngay khi ClientControl sẵn sàng (0.65s) để hoàn tất trọn vẹn trên đường bay
 	local aliveTime = now - S.inGameSince
 	local hasClientControl = char:FindFirstChild("ClientControl") ~= nil
-	if aliveTime < 1.1 or (not hasClientControl and aliveTime < 2.8) then
+	if aliveTime < 0.65 or (not hasClientControl and aliveTime < 2.0) then
 		return
 	end
 
+	-- Bước A: Rút vũ khí (phím 1)
 	if S.autoEquipEnabled and not S.weaponDoneThisLife then
 		if F.isWeaponEquipped() then
 			S.weaponDoneThisLife = true
@@ -917,7 +924,7 @@ function F.ensureWeaponAndMaskOncePerLife()
 			return
 		end
 
-		if not S.isHoldingF and (now - S.lastEquipTry) >= 1.65 then
+		if not S.isHoldingF and (now - S.lastEquipTry) >= 1.25 then
 			if S.equipAttempts >= 5 then
 				S.weaponDoneThisLife = true
 				S.weaponReadyAt = now
@@ -930,16 +937,21 @@ function F.ensureWeaponAndMaskOncePerLife()
 		return
 	end
 
+	-- Bước B: Đeo mặt nạ (phím M) — chỉ bấm khi KHÔNG đang giữ F và KHÔNG ở sát điểm đáp (tránh nuốt nhịp F đầu)
 	if S.autoMaskEnabled and not S.maskDoneThisLife then
 		local waitRef = math.max(S.lastEquipTry, S.weaponReadyAt)
-		if (now - waitRef) < 0.95 then return end
+		if (now - waitRef) < 0.65 then return end
 
 		if F.isMaskEquipped() then
 			S.maskDoneThisLife = true
 			return
 		end
 
-		if (now - S.lastMaskTry) >= 2.2 then
+		if S.isHoldingF or S.nearCombatSpot then
+			return
+		end
+
+		if (now - S.lastMaskTry) >= 1.50 then
 			if S.maskAttempts >= 3 then
 				S.maskDoneThisLife = true
 				return
@@ -955,9 +967,29 @@ function F.ensureWeaponAndMaskOncePerLife()
 end
 
 -- =========================================================================
--- 3) GIỮ LÌ F TỨC THÌ (KHÔNG DELAY KHI TỚI NƠI, BỎ QUA CHỒI ĐẤT)
+-- 3) GIỮ LÌ F TỨC THÌ (SỬA TRIỆT ĐỂ DELAY LẦN ĐẦU TỚI BÊN 1)
 -- =========================================================================
-function F.getPlayingAnimIds(hum)
+function F.isIgnoredBaseAnim(track, nameLow)
+	if string.find(nameLow, "idle", 1, true)
+		or string.find(nameLow, "walk", 1, true)
+		or string.find(nameLow, "run", 1, true)
+		or string.find(nameLow, "fall", 1, true)
+		or string.find(nameLow, "jump", 1, true)
+		or string.find(nameLow, "climb", 1, true)
+		or string.find(nameLow, "swim", 1, true)
+		or string.find(nameLow, "toolnone", 1, true) then
+		return true
+	end
+	local okP, prio = pcall(function() return track.Priority end)
+	if okP and (prio == Enum.AnimationPriority.Core
+		or prio == Enum.AnimationPriority.Idle
+		or prio == Enum.AnimationPriority.Movement) then
+		return true
+	end
+	return false
+end
+
+function F.getPlayingAnimIds(hum, skillOnly)
 	local ids = {}
 	if not hum then return ids end
 	local animator = hum:FindFirstChildOfClass("Animator")
@@ -967,7 +999,10 @@ function F.getPlayingAnimIds(hum)
 
 	for _, track in ipairs(tracks) do
 		if track.IsPlaying and track.Animation and track.Animation.AnimationId ~= "" then
-			ids[track.Animation.AnimationId] = string.lower(track.Name or "")
+			local nameLow = string.lower(track.Name or "")
+			if not skillOnly or not F.isIgnoredBaseAnim(track, nameLow) then
+				ids[track.Animation.AnimationId] = nameLow
+			end
 		end
 	end
 	return ids
@@ -995,7 +1030,7 @@ end
 function F.startHoldingF(hum)
 	if S.isHoldingF or S.isRepressingF then return end
 	if hum then
-		S.idleAnimIds = F.getPlayingAnimIds(hum)
+		S.idleAnimIds = F.getPlayingAnimIds(hum, false)
 	end
 	if F.holdPCKeyDown(resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F)) then
 		S.isHoldingF = true
@@ -1010,6 +1045,7 @@ end
 
 function F.stopHoldingF()
 	S.isRepressingF = false
+	S.firstCastRetryCount = 0
 	if not S.isHoldingF then return end
 	S.isHoldingF = false
 	S.activeFAnimId = nil
@@ -1044,13 +1080,15 @@ function F.maintainHoldF(hum)
 	end
 	if S.isRepressingF then return end
 
-	if not S.isHoldingF and S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 0.06 then
+	-- Đợi 0.12s sau khi đã tiếp đất (Running) để server xác nhận đứng yên rồi nhấn giữ F ngay
+	if not S.isHoldingF and S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 0.12 then
 		return
 	end
 
+	-- Chỉ đợi rút vũ khí tối đa 0.6s nếu chưa kịp gửi phím 1 lần nào (không còn block cứng 1.8s)
 	local weaponOut = F.isWeaponEquipped()
-	if not S.isHoldingF and S.autoEquipEnabled and not S.weaponDoneThisLife and not weaponOut then
-		if S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 1.8 then
+	if not S.isHoldingF and S.autoEquipEnabled and not S.weaponDoneThisLife and not weaponOut and S.equipAttempts == 0 then
+		if S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 0.60 then
 			return
 		end
 	end
@@ -1062,6 +1100,7 @@ function F.maintainHoldF(hum)
 	end
 	S.prevWeaponEquipped = weaponOut
 
+	-- Stun nặng / ngã >= 0.30s -> chờ đứng dậy rồi giữ lì lại F
 	if F.isHeavyStunned(hum) then
 		if not S.heavyStunSince then
 			S.heavyStunSince = now
@@ -1095,26 +1134,30 @@ function F.maintainHoldF(hum)
 		return
 	end
 
-	local playing = F.getPlayingAnimIds(hum)
+	-- Chỉ quét các animation kỹ năng (loại bỏ Idle/Walk/Run/Fall mặc định)
+	local playing = F.getPlayingAnimIds(hum, true)
 	local fIsAnimating = false
 
 	if S.knownFAnimId and playing[S.knownFAnimId] then
 		fIsAnimating = true
 		S.activeFAnimId = S.knownFAnimId
 		S.fAnimSeenThisHold = true
+		S.firstCastRetryCount = 0
 	elseif S.activeFAnimId and playing[S.activeFAnimId] then
 		fIsAnimating = true
 		S.fAnimSeenThisHold = true
+		S.firstCastRetryCount = 0
 	else
 		for animId, nameLow in pairs(playing) do
 			if not S.idleAnimIds[animId] and not F.isLikelyStunAnimName(nameLow) then
 				if S.candidateFAnimId ~= animId then
 					S.candidateFAnimId = animId
 					S.candidateFAnimSince = now
-				elseif (now - S.candidateFAnimSince) >= 0.35 then
+				elseif (now - S.candidateFAnimSince) >= 0.18 then
 					S.activeFAnimId = animId
 					S.knownFAnimId = animId
 					S.fAnimSeenThisHold = true
+					S.firstCastRetryCount = 0
 					fIsAnimating = true
 				end
 				break
@@ -1127,6 +1170,7 @@ function F.maintainHoldF(hum)
 		return
 	end
 
+	-- Trường hợp 1: Chiêu F đã chạy trước đó nhưng bị chiêu phun từ mồm ngắt hẳn >= 0.85s -> giữ lại
 	if S.fAnimSeenThisHold then
 		if not S.fAnimLostAt then
 			S.fAnimLostAt = now
@@ -1136,8 +1180,14 @@ function F.maintainHoldF(hum)
 		return
 	end
 
-	if S.knownFAnimId and (now - S.fPressTime) >= 0.85 then
-		F.repressHoldF(hum)
+	-- Trường hợp 2 (FIX LỖI LẦN ĐẦU): Nếu nhịp bấm F đầu tiên bị nuốt (kể cả khi chưa biết knownFAnimId)
+	-- -> Tự nhả và bấm giữ lại nhanh theo ping server thay vì đứng chờ mãi
+	local firstCastTimeout = math.clamp(0.65 + (F.getLivePingMs() / 1000), 0.72, 1.30)
+	if (now - S.fPressTime) >= firstCastTimeout then
+		if S.knownFAnimId or S.firstCastRetryCount < 4 then
+			S.firstCastRetryCount += 1
+			F.repressHoldF(hum)
+		end
 	end
 end
 
@@ -1324,7 +1374,6 @@ end
 function F.sortServerList(list)
 	F.pruneVisitedMap()
 
-	-- Cập nhật trạng thái đã ghé mới nhất cho từng server trước khi xếp hạng
 	for _, sv in ipairs(list) do
 		sv.lastVisited = S.visitedMap[sv.id] or 0
 	end
@@ -1333,12 +1382,10 @@ function F.sortServerList(list)
 		local aNew = (a.lastVisited == 0)
 		local bNew = (b.lastVisited == 0)
 
-		-- 1) Luôn đi hết các server CHƯA ghé (hoặc đã quá 12 phút) trước
 		if aNew ~= bNew then
 			return aNew
 		end
 
-		-- 2) Nếu đã đi sạch toàn bộ server trong game -> quay vòng từ server LÂU NHẤT chưa vào
 		if not aNew and not bNew then
 			if a.lastVisited ~= b.lastVisited then
 				return a.lastVisited < b.lastVisited
@@ -1346,7 +1393,6 @@ function F.sortServerList(list)
 			return a.ping < b.ping
 		end
 
-		-- 3) Giữa các server mới chưa ghé -> ưu tiên mềm (vẫn giữ lại tất cả các SV khác ở phía sau)
 		if S.hopPriority == 2 then
 			if a.ping ~= b.ping then return a.ping < b.ping end
 			return a.playing < b.playing
@@ -1354,7 +1400,6 @@ function F.sortServerList(list)
 			if a.playing ~= b.playing then return a.playing < b.playing end
 			return a.ping < b.ping
 		else
-			-- Mặc định: Ưu tiên nhóm ping đủ dùng (<= 180ms) trước, trong cùng nhóm ưu tiên ít người hơn
 			local aGood = (a.ping <= S.goodPingThreshold)
 			local bGood = (b.ping <= S.goodPingThreshold)
 			if aGood ~= bGood then
@@ -1383,7 +1428,6 @@ function F.prefetchServersAsync(forceRefresh)
 		local unvisitedCount = 0
 		local cursor = ""
 
-		-- Quét tới 4 trang để lấy đủ toàn bộ danh sách server công khai (không bỏ sót các SV khác)
 		for page = 1, 4 do
 			local url = string.format(
 				"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true",
@@ -1446,7 +1490,6 @@ function F.tryTeleportNext()
 	end
 
 	local prevVisited = S.visitedMap[nextSv.id] or 0
-	-- Đánh dấu & lưu file NGAY trước khi nhảy để sang SV mới không bị hop ngược lại
 	F.markServerVisited(nextSv.id)
 
 	local pLabel = (nextSv.ping < 999) and (tostring(nextSv.ping) .. "ms") or "?ms"
@@ -1536,6 +1579,8 @@ function F.resetLifeGearFlags()
 	S.preMaskCharChildren = {}
 	S.inGameSince = nil
 	S.arrivedAtSpotAt = nil
+	S.nearCombatSpot = false
+	S.firstCastRetryCount = 0
 	S.heavyStunSince = nil
 	S.wasHeavyStunned = false
 	S.heavyStunRecoverAt = 0
@@ -1551,6 +1596,7 @@ function F.stepMainLoop(dt)
 	-- Bước 1: Tự chọn phe CCG
 	if F.handleAutoSelectCCG() then
 		S.inGameSince = nil
+		S.nearCombatSpot = false
 		F.stopHoldingF()
 		return
 	end
@@ -1576,10 +1622,17 @@ function F.stepMainLoop(dt)
 		end
 	end
 
-	-- Bước 2: Rút vũ khí (1) -> Đeo mặt nạ (M) chắc chắn mỗi mạng sống
-	F.ensureWeaponAndMaskOncePerLife()
-
 	local plan = F.computeCombatPlan()
+
+	-- Xác định xem có đang sát điểm đánh không (dùng để khóa bấm M tránh nuốt phím F lúc hạ cánh)
+	if plan then
+		S.nearCombatSpot = (plan.desiredPos - myRoot.Position).Magnitude <= 45
+	else
+		S.nearCombatSpot = false
+	end
+
+	-- Bước 2: Rút vũ khí (1) -> Đeo mặt nạ (M) sớm trong lúc bay
+	F.ensureWeaponAndMaskOncePerLife()
 
 	if not S.autoGyaEnabled then
 		F.stopHoldingF()
@@ -1590,7 +1643,7 @@ function F.stepMainLoop(dt)
 		return
 	end
 
-	-- Bước 3: Bay tốc độ 250 tới BEN_1 -> BEN_2 -> Đầu Boss & giữ lì F
+	-- Bước 3: Bay tốc độ 250 tới BEN_1 -> BEN_2 -> Đầu Boss & giữ lì F tức thì
 	if plan then
 		S.gyaWasAlive = true
 		S.gyaDiedAt = 0
@@ -1632,8 +1685,10 @@ function F.stepMainLoop(dt)
 				F.maintainHoldF(hum)
 			end
 		else
+			-- Đáp gọn xuống tọa độ chuẩn & ép thoát trạng thái Freefall để game nhận F tức thì
 			if not S.arrivedAtSpotAt then
 				S.arrivedAtSpotAt = now
+				S.firstCastRetryCount = 0
 			end
 			if S.noclipActive then
 				S.noclipActive = false
@@ -1643,6 +1698,11 @@ function F.stepMainLoop(dt)
 			myRoot.AssemblyAngularVelocity = Vector3.zero
 			hum.AutoRotate = false
 			myRoot.CFrame = CFrame.lookAt(desiredPos, desiredPos + lookDir)
+
+			local st = hum:GetState()
+			if st == Enum.HumanoidStateType.Freefall or st == Enum.HumanoidStateType.Flying then
+				pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+			end
 
 			if S.lockCamToTarget and camera then
 				local camDir = plan.camLookDir
