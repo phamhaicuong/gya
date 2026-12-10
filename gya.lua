@@ -4,6 +4,7 @@ end
 
 local GuiService = game:GetService("GuiService")
 local HttpService = game:GetService("HttpService")
+local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -71,13 +72,14 @@ local function resolveKeyCode(keyStr, fallback)
 end
 
 local S = {
-	-- Bật sẵn toàn bộ tự động
+	-- Bật sẵn toàn bộ tự động + Fix Lag đồ họa nhựa ngay khi chạy
 	autoGyaEnabled = true,
 	autoHopEnabled = true,
 	autoSelectCCG = true,
 	autoEquipEnabled = true,
 	autoMaskEnabled = true,
 	holdFEnabled = true,
+	fixLagEnabled = true,
 	lockCamToTarget = true,
 
 	-- Phím PC chuẩn Ro-Ghoul: 1 = Vũ khí, M = Mặt nạ, F = Giữ lì
@@ -88,12 +90,12 @@ local S = {
 	-- Ưu tiên Hop: 1 = Ping thấp + Ít người | 2 = Ping thấp nhất | 3 = Ít người nhất
 	hopPriority = 1,
 
-	-- Tùy chọn đánh Đầu Boss & Tốc bay
+	-- Đánh Đầu Boss & Tốc độ bay/tween chuẩn 250
 	stayAtSpotForHead = true,
 	lastUsedSpotPos = nil,
-	flySpeed = 300,
+	flySpeed = 250,
 
-	-- Trạng thái giữ lì F (phản hồi tức thì khi tới điểm đứng)
+	-- Trạng thái giữ lì F
 	isHoldingF = false,
 	isRepressingF = false,
 	fPressTime = 0,
@@ -110,9 +112,10 @@ local S = {
 	heavyStunRecoverAt = 0,
 	prevWeaponEquipped = false,
 
-	-- Rút vũ khí & Đeo mặt nạ (khóa 1 lần mỗi mạng sống)
+	-- Rút vũ khí & Đeo mặt nạ (chắc chắn 100% mỗi mạng sống)
 	weaponDoneThisLife = false,
 	maskDoneThisLife = false,
+	weaponReadyAt = 0,
 	lastEquipTry = 0,
 	lastMaskTry = 0,
 	equipAttempts = 0,
@@ -121,6 +124,10 @@ local S = {
 	preMaskVisibleParts = 0,
 	preMaskBillboardText = "",
 	preMaskCharChildren = {},
+
+	-- Fix lag đồ họa nhựa
+	fixLagHooked = false,
+	fixLagRunning = false,
 
 	-- Tự chọn phe CCG
 	isInvokingTeam = false,
@@ -177,8 +184,8 @@ miniStroke.Parent = UI.miniBtn
 
 UI.panel = Instance.new("Frame")
 UI.panel.Name = "GyaHunterPanel"
-UI.panel.Size = UDim2.new(0, 314, 0, 264)
-UI.panel.Position = UDim2.new(0, 14, 0.20, 0)
+UI.panel.Size = UDim2.new(0, 314, 0, 295)
+UI.panel.Position = UDim2.new(0, 14, 0.18, 0)
 UI.panel.BackgroundColor3 = Color3.fromRGB(245, 248, 255)
 UI.panel.BorderSizePixel = 0
 UI.panel.Active = true
@@ -209,7 +216,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -44, 1, 0)
 titleLbl.Position = UDim2.new(0, 10, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "AUTO GYA FAST HOP (PING + F NHANH)"
+titleLbl.Text = "AUTO GYA FULL (FIX LAG + 250)"
 titleLbl.TextColor3 = Color3.new(1, 1, 1)
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 11
@@ -242,7 +249,7 @@ UI.statusLbl = Instance.new("TextLabel")
 UI.statusLbl.Size = UDim2.new(1, -16, 0, 32)
 UI.statusLbl.Position = UDim2.new(0, 8, 0, 61)
 UI.statusLbl.BackgroundColor3 = Color3.fromRGB(235, 241, 252)
-UI.statusLbl.Text = "Đang kiểm tra phe CCG..."
+UI.statusLbl.Text = "Đang bật Fix Lag nhựa & kiểm tra phe CCG..."
 UI.statusLbl.TextColor3 = Color3.fromRGB(25, 45, 95)
 UI.statusLbl.Font = Enum.Font.GothamBold
 UI.statusLbl.TextSize = 10
@@ -316,23 +323,151 @@ UI.maskKeyBox = makeBox(144, 163, 38, 24, S.maskKeyStr)
 makeMiniLabel(190, 163, 52, 24, "Giữ lì:")
 UI.holdKeyBox = makeBox(242, 163, 64, 24, S.holdKeyStr)
 
--- Hàng 4: Ưu tiên Hop (Ping + Ít người) | Kiểu đánh đầu
-UI.hopPrefBtn  = makeBtn(8,   193, 166, 26, "Hop: Ping + Ít người", Color3.fromRGB(30, 110, 230))
-UI.headModeBtn = makeBtn(178, 193, 128, 26, "Đầu: Đứng tại chỗ",    Color3.fromRGB(20, 150, 110))
+-- Hàng 4: Ưu tiên Hop | Fix Lag Nhựa
+UI.hopPrefBtn = makeBtn(8,   193, 146, 26, "Hop: Ping + Ít người", Color3.fromRGB(30, 110, 230))
+UI.fixLagBtn  = makeBtn(160, 193, 146, 26, "Fix Lag Nhựa: ON",     Color3.fromRGB(20, 150, 110))
 
--- Hàng 5: Tốc bay | Chờ quét Gya | Hop SV Ngay
-makeMiniLabel(8, 225, 28, 30, "Bay:")
-UI.speedBox = makeBox(38, 225, 48, 30, tostring(S.flySpeed))
+-- Hàng 5: Kiểu đánh đầu | Tốc bay (250) | Thời gian quét Gya
+UI.headModeBtn = makeBtn(8, 225, 122, 26, "Đầu: Đứng tại chỗ", Color3.fromRGB(20, 150, 110))
+makeMiniLabel(136, 225, 26, 26, "Bay:")
+UI.speedBox = makeBox(163, 225, 44, 26, tostring(S.flySpeed))
+makeMiniLabel(213, 225, 34, 26, "Quét:")
+UI.waitBox  = makeBox(248, 225, 58, 26, tostring(S.noGyaWaitSeconds))
 
-makeMiniLabel(92, 225, 48, 30, "Quét(s):")
-UI.waitBox  = makeBox(142, 225, 42, 30, tostring(S.noGyaWaitSeconds))
-
-UI.hopNowBtn = makeBtn(190, 225, 116, 30, "Hop SV Ngay", Color3.fromRGB(210, 75, 55))
+-- Hàng 6: Hop SV Ngay
+UI.hopNowBtn = makeBtn(8, 257, 298, 30, "Hop Server Tìm Gya Ngay", Color3.fromRGB(210, 75, 55))
 
 -- =========================================================================
 -- HÀM LOGIC (BẢNG F)
 -- =========================================================================
 local F = {}
+
+-- =========================================================================
+-- 0) FIX LAG ĐỒ HỌA NHỰA (SMOOTHPLASTIC) — CHẠY NGAY KHI MỞ SCRIPT
+-- =========================================================================
+function F.isInsideAnyPlayerChar(inst)
+	local curr = inst
+	while curr and curr ~= workspace do
+		if curr:IsA("Model") and Players:GetPlayerFromCharacter(curr) then
+			return true
+		end
+		curr = curr.Parent
+	end
+	return false
+end
+
+function F.isInsideNpcSpawns(inst)
+	local npcSpawns = workspace:FindFirstChild("NPCSpawns")
+	return npcSpawns ~= nil and inst:IsDescendantOf(npcSpawns)
+end
+
+function F.optimizeObjectPlastic(obj)
+	if not obj or not obj.Parent then return end
+
+	-- Tắt toàn bộ hạt VFX gây tụt FPS (cả map lẫn chiêu Boss)
+	if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Smoke") or obj:IsA("Fire") or obj:IsA("Sparkles") then
+		pcall(function() obj.Enabled = false end)
+		return
+	end
+	if obj:IsA("Explosion") then
+		pcall(function() obj.Visible = false end)
+		return
+	end
+
+	-- Không đụng vào part/decal của nhân vật người chơi để bảo toàn nhận diện Vũ khí & Mask
+	if F.isInsideAnyPlayerChar(obj) then
+		return
+	end
+
+	if obj:IsA("BasePart") then
+		pcall(function()
+			obj.Material = Enum.Material.SmoothPlastic
+			obj.Reflectance = 0
+			obj.CastShadow = false
+		end)
+		if obj:IsA("MeshPart") and not F.isInsideNpcSpawns(obj) then
+			pcall(function() obj.TextureID = "" end)
+		end
+	elseif (obj:IsA("Decal") or obj:IsA("Texture")) and not F.isInsideNpcSpawns(obj) then
+		pcall(function() obj.Transparency = 1 end)
+	elseif obj:IsA("SurfaceAppearance") and not F.isInsideNpcSpawns(obj) then
+		pcall(function() obj:Destroy() end)
+	end
+end
+
+function F.applyPlasticFixLag()
+	if not S.fixLagEnabled or S.fixLagRunning then return end
+	S.fixLagRunning = true
+
+	task.spawn(function()
+		-- 1) Hạ chất lượng render & tối ưu ánh sáng / bầu trời
+		pcall(function()
+			settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+		end)
+
+		pcall(function()
+			Lighting.GlobalShadows = false
+			Lighting.FogEnd = 9e9
+			Lighting.FogStart = 9e9
+			Lighting.EnvironmentDiffuseScale = 0
+			Lighting.EnvironmentSpecularScale = 0
+		end)
+
+		for _, eff in ipairs(Lighting:GetChildren()) do
+			if eff:IsA("PostEffect") or eff:IsA("BlurEffect") or eff:IsA("SunRaysEffect")
+				or eff:IsA("ColorCorrectionEffect") or eff:IsA("BloomEffect")
+				or eff:IsA("DepthOfFieldEffect") then
+				pcall(function() eff.Enabled = false end)
+			elseif eff:IsA("Atmosphere") then
+				pcall(function()
+					eff.Density = 0
+					eff.Glare = 0
+					eff.Haze = 0
+				end)
+			end
+		end
+
+		local terrain = workspace:FindFirstChildOfClass("Terrain")
+		if terrain then
+			pcall(function()
+				terrain.WaterWaveSize = 0
+				terrain.WaterWaveSpeed = 0
+				terrain.WaterReflectance = 0
+				terrain.WaterTransparency = 0
+			end)
+			if sethiddenproperty then
+				pcall(sethiddenproperty, terrain, "Decoration", false)
+			end
+			for _, c in ipairs(terrain:GetChildren()) do
+				if c:IsA("Clouds") then
+					pcall(function() c.Enabled = false end)
+				end
+			end
+		end
+
+		-- 2) Chuyển toàn bộ vật thể map sang đồ họa nhựa theo từng đợt (không đơ máy)
+		local list = workspace:GetDescendants()
+		for i = 1, #list do
+			if not S.fixLagEnabled then break end
+			F.optimizeObjectPlastic(list[i])
+			if (i % 350) == 0 then
+				task.wait()
+			end
+		end
+
+		-- 3) Gắn lắng nghe tự động xử lý map/VFX mới sinh ra
+		if not S.fixLagHooked then
+			S.fixLagHooked = true
+			workspace.DescendantAdded:Connect(function(desc)
+				if S.fixLagEnabled then
+					F.optimizeObjectPlastic(desc)
+				end
+			end)
+		end
+
+		S.fixLagRunning = false
+	end)
+end
 
 function F.getLivePingMs()
 	local ok, val = pcall(function()
@@ -346,7 +481,7 @@ function F.pressPCKey(keyCode)
 	if VirtualInputManager then
 		local ok = pcall(function()
 			VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
-			task.delay(0.06, function()
+			task.delay(0.07, function()
 				pcall(function() VirtualInputManager:SendKeyEvent(false, keyCode, false, game) end)
 			end)
 		end)
@@ -355,7 +490,7 @@ function F.pressPCKey(keyCode)
 	if keypress then
 		pcall(function()
 			keypress(keyCode.Value)
-			task.delay(0.06, function()
+			task.delay(0.07, function()
 				if keyrelease then pcall(keyrelease, keyCode.Value) end
 			end)
 		end)
@@ -566,7 +701,7 @@ function F.handleAutoSelectCCG()
 end
 
 -- =========================================================================
--- 2) RÚT VŨ KHÍ (1) & ĐEO MASK (M) SỚM NGAY KHI VÀO MAP
+-- 2) FIX TRIỆT ĐỂ RÚT VŨ KHÍ (1) & ĐEO MASK (M) KHÔNG BAO GIỜ QUÊN
 -- =========================================================================
 function F.hasVisibleParts(container)
 	if not container then return false end
@@ -585,17 +720,23 @@ function F.isWeaponEquipped()
 	local char = player.Character
 	if not char then return false end
 
-	local caseObj = char:FindFirstChild("Case")
-	if caseObj then
-		return not F.hasVisibleParts(caseObj)
-	end
-
+	-- 1) Ưu tiên nhận diện trực tiếp Quinque / Kagune đang hiện rõ trên người
 	for _, c in ipairs(char:GetChildren()) do
 		local low = string.lower(c.Name)
 		if (c:IsA("Model") or c:IsA("Folder")) and (string.find(low, "quinque", 1, true) or string.find(low, "kagune", 1, true)) then
 			if F.hasVisibleParts(c) then return true end
 		end
 	end
+
+	-- 2) Kiểm tra Vali (Case) của CCG: CHỈ tính là đã rút khi Case đã tải đủ BasePart và toàn bộ đã ẩn
+	local caseObj = char:FindFirstChild("Case")
+	if caseObj then
+		local hasAnyCasePart = caseObj:FindFirstChildWhichIsA("BasePart", true) ~= nil
+		if hasAnyCasePart and not F.hasVisibleParts(caseObj) then
+			return true
+		end
+	end
+
 	return false
 end
 
@@ -651,6 +792,7 @@ function F.isMaskEquipped()
 	local char = player.Character
 	if not char then return false end
 
+	-- 1) Kiểm tra BoolValue trạng thái Mask chính thức từ game
 	for _, container in ipairs({ char, char:FindFirstChild("ServerControl"), char:FindFirstChild("PlayerFolder"), player:FindFirstChild("PlayerFolder") }) do
 		if container then
 			for _, val in ipairs(container:GetChildren()) do
@@ -664,7 +806,17 @@ function F.isMaskEquipped()
 		end
 	end
 
-	if S.maskBaselineTaken then
+	-- 2) Kiểm tra đối tượng đặt tên trực tiếp là Mask / CustomMask / MaskModel
+	for _, name in ipairs({ "Mask", "CustomMask", "MaskModel" }) do
+		local m = char:FindFirstChild(name) or (char:FindFirstChild("Head") and char.Head:FindFirstChild(name))
+		if m and F.hasVisibleParts(m) then
+			return true
+		end
+	end
+
+	-- 3) Kiểm tra thay đổi part / tên trên đầu: CHỈ kích hoạt SAU KHI ĐÃ THỰC SỰ BẤM PHÍM M
+	-- (Chặn triệt để lỗi tóc/phụ kiện tải trễ làm bỏ qua bước bấm M)
+	if S.maskBaselineTaken and S.maskAttempts >= 1 and (os.clock() - S.lastMaskTry) >= 0.45 then
 		if F.countNonWeaponVisibleParts(char) > S.preMaskVisibleParts then
 			return true
 		end
@@ -685,12 +837,6 @@ function F.isMaskEquipped()
 		end
 	end
 
-	for _, name in ipairs({ "Mask", "CustomMask", "MaskModel" }) do
-		local m = char:FindFirstChild(name) or (char:FindFirstChild("Head") and char.Head:FindFirstChild(name))
-		if m and F.hasVisibleParts(m) then
-			return true
-		end
-	end
 	return false
 end
 
@@ -699,40 +845,53 @@ function F.ensureWeaponAndMaskOncePerLife()
 	local char = player.Character
 	if not char or not S.inGameSince then return end
 
-	-- Rút vũ khí sớm ngay sau 0.35s để khi bay tới tọa độ là sẵn sàng giữ F lập tức
-	if (now - S.inGameSince) < 0.35 then return end
+	-- Chờ ClientControl tải xong & đủ 1.1s để game chắc chắn nhận phím (không bấm sớm khi vừa spawn)
+	local aliveTime = now - S.inGameSince
+	local hasClientControl = char:FindFirstChild("ClientControl") ~= nil
+	if aliveTime < 1.1 or (not hasClientControl and aliveTime < 2.8) then
+		return
+	end
 
+	-- Bước A: Rút vũ khí (phím 1) — chỉ kết thúc khi thực sự xác nhận đã rút (hoặc đủ 5 lần thử)
 	if S.autoEquipEnabled and not S.weaponDoneThisLife then
 		if F.isWeaponEquipped() then
 			S.weaponDoneThisLife = true
-		elseif (now - S.lastEquipTry) >= 1.5 then
+			S.weaponReadyAt = now
+			return
+		end
+
+		-- Không bấm 1 khi đang giữ lì F để tránh bị nuốt phím
+		if not S.isHoldingF and (now - S.lastEquipTry) >= 1.65 then
+			if S.equipAttempts >= 5 then
+				S.weaponDoneThisLife = true
+				S.weaponReadyAt = now
+				return
+			end
 			S.lastEquipTry = now
 			S.equipAttempts += 1
 			F.pressPCKey(resolveKeyCode(S.weaponKeyStr, Enum.KeyCode.One))
-			local hasCase = char:FindFirstChild("Case") ~= nil
-			if (not hasCase and S.equipAttempts >= 1) or S.equipAttempts >= 3 then
-				S.weaponDoneThisLife = true
-			end
 		end
 		return
 	end
 
+	-- Bước B: Đeo mặt nạ (phím M) — chạy sau khi đã xong rút vũ khí 0.9s, chụp mốc ngay trước lần bấm M đầu tiên
 	if S.autoMaskEnabled and not S.maskDoneThisLife then
-		if (now - S.lastEquipTry) < 1.1 then return end
-
-		if not S.maskBaselineTaken then
-			F.snapshotPreMaskState(char)
-		end
+		local waitRef = math.max(S.lastEquipTry, S.weaponReadyAt)
+		if (now - waitRef) < 0.95 then return end
 
 		if F.isMaskEquipped() then
 			S.maskDoneThisLife = true
 			return
 		end
 
-		if (now - S.lastMaskTry) >= 2.0 then
+		if (now - S.lastMaskTry) >= 2.2 then
 			if S.maskAttempts >= 3 then
 				S.maskDoneThisLife = true
 				return
+			end
+			-- Chụp mốc ngay sát khoảnh khắc bấm M lần đầu (khi phụ kiện nhân vật đã tải đầy đủ)
+			if S.maskAttempts == 0 then
+				F.snapshotPreMaskState(char)
 			end
 			S.lastMaskTry = now
 			S.maskAttempts += 1
@@ -831,15 +990,14 @@ function F.maintainHoldF(hum)
 	end
 	if S.isRepressingF then return end
 
-	-- Chỉ đợi 0.06s sau khi khựng lại đúng tọa độ để server ghi nhận đã đứng yên (tránh mất nhịp F)
 	if not S.isHoldingF and S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 0.06 then
 		return
 	end
 
-	-- Chỉ chờ tối đa 0.45s nếu script chưa kịp bấm rút vũ khí lần nào
+	-- Nếu vũ khí vẫn chưa rút ra (trường hợp vừa bật script ngay tại điểm đứng), đợi tối đa 1.8s cho rút xong vũ khí trước khi giữ F
 	local weaponOut = F.isWeaponEquipped()
-	if not S.isHoldingF and S.autoEquipEnabled and not S.weaponDoneThisLife and S.equipAttempts == 0 then
-		if S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 0.45 then
+	if not S.isHoldingF and S.autoEquipEnabled and not S.weaponDoneThisLife and not weaponOut then
+		if S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 1.8 then
 			return
 		end
 	end
@@ -851,7 +1009,6 @@ function F.maintainHoldF(hum)
 	end
 	S.prevWeaponEquipped = weaponOut
 
-	-- Stun nặng / ngã >= 0.30s -> chờ đứng dậy rồi giữ lì lại F
 	if F.isHeavyStunned(hum) then
 		if not S.heavyStunSince then
 			S.heavyStunSince = now
@@ -885,7 +1042,6 @@ function F.maintainHoldF(hum)
 		return
 	end
 
-	-- Giám sát hoạt ảnh giữ F: chồi đất không ngắt -> giữ nguyên; phun mồm ngắt hoạt ảnh -> giữ lại
 	local playing = F.getPlayingAnimIds(hum)
 	local fIsAnimating = false
 
@@ -927,7 +1083,6 @@ function F.maintainHoldF(hum)
 		return
 	end
 
-	-- Nếu ping cao làm nuốt nhịp bấm F đầu tiên -> tự bấm giữ lại nhanh sau 0.85s
 	if S.knownFAnimId and (now - S.fPressTime) >= 0.85 then
 		F.repressHoldF(hum)
 	end
@@ -1115,19 +1270,16 @@ end
 
 function F.sortServerList(list)
 	if S.hopPriority == 2 then
-		-- Ưu tiên Ping thấp nhất
 		table.sort(list, function(a, b)
 			if a.ping == b.ping then return a.playing < b.playing end
 			return a.ping < b.ping
 		end)
 	elseif S.hopPriority == 3 then
-		-- Ưu tiên Ít người nhất
 		table.sort(list, function(a, b)
 			if a.playing == b.playing then return a.ping < b.ping end
 			return a.playing < b.playing
 		end)
 	else
-		-- Mặc định: Cân bằng Ping thấp + Ít người
 		table.sort(list, function(a, b)
 			local scoreA = a.ping + (a.playing * 10)
 			local scoreB = b.ping + (b.playing * 10)
@@ -1137,7 +1289,6 @@ function F.sortServerList(list)
 	end
 end
 
--- Tải trước danh sách server chạy ngầm để lúc cần Hop là bay luôn không phải chờ API
 function F.prefetchServersAsync(forceRefresh)
 	local now = os.clock()
 	if S.isFetchingServers then return end
@@ -1149,7 +1300,6 @@ function F.prefetchServersAsync(forceRefresh)
 	task.spawn(function()
 		local collected = {}
 		local cursor = ""
-		-- Quét Asc (ít người trước) tối đa 2 trang, dừng sớm ngay khi đã đủ ứng viên tốt
 		for page = 1, 2 do
 			local url = string.format(
 				"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true",
@@ -1179,7 +1329,6 @@ function F.prefetchServersAsync(forceRefresh)
 				end
 			end
 
-			-- Đủ >= 20 server (hoặc có sẵn server ping <= 100ms & ít người) thì dừng quét trang 2 cho nhanh
 			local goodLowPing = 0
 			for _, item in ipairs(collected) do
 				if item.ping <= 110 and item.playing <= 10 then
@@ -1238,7 +1387,6 @@ function F.startServerHop(isManual)
 	S.isHopping = true
 	F.stopHoldingF()
 
-	-- Nếu đã Pre-fetch sẵn danh sách còn mới (< 35s) -> Hop TỨC THÌ không chờ tải API
 	if #S.serverQueue > 0 and (now - S.prefetchedAt) < 35 then
 		F.sortServerList(S.serverQueue)
 		F.tryTeleportNext()
@@ -1286,6 +1434,9 @@ function F.resetLifeGearFlags()
 	F.stopHoldingF()
 	S.weaponDoneThisLife = false
 	S.maskDoneThisLife = false
+	S.weaponReadyAt = 0
+	S.lastEquipTry = 0
+	S.lastMaskTry = 0
 	S.equipAttempts = 0
 	S.maskAttempts = 0
 	S.maskBaselineTaken = false
@@ -1334,7 +1485,7 @@ function F.stepMainLoop(dt)
 		end
 	end
 
-	-- Bước 2: Rút vũ khí (1) -> Đeo mặt nạ (M) sớm
+	-- Bước 2: Rút vũ khí (1) -> Đeo mặt nạ (M) chắc chắn mỗi mạng sống
 	F.ensureWeaponAndMaskOncePerLife()
 
 	local plan = F.computeCombatPlan()
@@ -1348,7 +1499,7 @@ function F.stepMainLoop(dt)
 		return
 	end
 
-	-- Bước 3: Bay chuẩn tới BEN_1 -> BEN_2 -> Đầu Boss & giữ lì F tức thì
+	-- Bước 3: Bay tốc độ 250 tới BEN_1 -> BEN_2 -> Đầu Boss & giữ lì F
 	if plan then
 		S.gyaWasAlive = true
 		S.gyaDiedAt = 0
@@ -1376,7 +1527,6 @@ function F.stepMainLoop(dt)
 			myRoot.CFrame = CFrame.lookAt(nextPos, nextPos + lookDir)
 			UI.statusLbl.Text = string.format("Bay tới %s (%.0fm)%s", plan.label, dist, tags)
 		elseif dist > 5.5 then
-			-- Sát điểm đứng -> trượt nhanh vào vị trí, không nhả F nếu đang giữ
 			S.noclipActive = true
 			F.setCharacterNoclip(true)
 			myRoot.AssemblyLinearVelocity = Vector3.zero
@@ -1391,7 +1541,6 @@ function F.stepMainLoop(dt)
 				F.maintainHoldF(hum)
 			end
 		else
-			-- Khựng gọn vào đúng tọa độ chuẩn & giữ lì F tức thì (không delay)
 			if not S.arrivedAtSpotAt then
 				S.arrivedAtSpotAt = now
 			end
@@ -1428,7 +1577,6 @@ function F.stepMainLoop(dt)
 		if S.gyaWasAlive then
 			if S.gyaDiedAt == 0 then
 				S.gyaDiedAt = now
-				-- Tải sẵn DS server mới ngay lúc vừa hạ Gya để hết giờ nhận thưởng là Hop tức thì
 				if S.autoHopEnabled then
 					F.prefetchServersAsync(true)
 				end
@@ -1540,6 +1688,7 @@ UI.equipToggleBtn.MouseButton1Click:Connect(function()
 	if S.autoEquipEnabled then
 		S.weaponDoneThisLife = false
 		S.equipAttempts = 0
+		S.lastEquipTry = 0
 	end
 end)
 
@@ -1550,6 +1699,7 @@ UI.maskToggleBtn.MouseButton1Click:Connect(function()
 	if S.autoMaskEnabled then
 		S.maskDoneThisLife = false
 		S.maskAttempts = 0
+		S.lastMaskTry = 0
 		S.maskBaselineTaken = false
 	end
 end)
@@ -1567,6 +1717,7 @@ UI.weaponKeyBox.FocusLost:Connect(function()
 	UI.weaponKeyBox.Text = S.weaponKeyStr
 	S.weaponDoneThisLife = false
 	S.equipAttempts = 0
+	S.lastEquipTry = 0
 end)
 
 UI.maskKeyBox.FocusLost:Connect(function()
@@ -1575,6 +1726,7 @@ UI.maskKeyBox.FocusLost:Connect(function()
 	UI.maskKeyBox.Text = S.maskKeyStr
 	S.maskDoneThisLife = false
 	S.maskAttempts = 0
+	S.lastMaskTry = 0
 	S.maskBaselineTaken = false
 end)
 
@@ -1608,6 +1760,15 @@ do
 	end)
 end
 
+UI.fixLagBtn.MouseButton1Click:Connect(function()
+	S.fixLagEnabled = not S.fixLagEnabled
+	UI.fixLagBtn.Text = S.fixLagEnabled and "Fix Lag Nhựa: ON" or "Fix Lag Nhựa: OFF"
+	UI.fixLagBtn.BackgroundColor3 = S.fixLagEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
+	if S.fixLagEnabled then
+		F.applyPlasticFixLag()
+	end
+end)
+
 UI.headModeBtn.MouseButton1Click:Connect(function()
 	S.stayAtSpotForHead = not S.stayAtSpotForHead
 	UI.headModeBtn.Text = S.stayAtSpotForHead and "Đầu: Đứng tại chỗ" or "Đầu: Trượt ra giữa"
@@ -1615,7 +1776,7 @@ UI.headModeBtn.MouseButton1Click:Connect(function()
 end)
 
 UI.speedBox.FocusLost:Connect(function()
-	S.flySpeed = math.clamp(tonumber(UI.speedBox.Text) or 300, 60, 600)
+	S.flySpeed = math.clamp(tonumber(UI.speedBox.Text) or 250, 60, 600)
 	UI.speedBox.Text = tostring(S.flySpeed)
 end)
 
@@ -1628,7 +1789,10 @@ UI.hopNowBtn.MouseButton1Click:Connect(function()
 	F.startServerHop(true)
 end)
 
--- Chạy ngầm tải trước DS server ngay khi mở script (lúc đang chọn phe CCG)
+-- Chạy Fix Lag đồ họa nhựa & tải trước DS server ngay khi mở script
+if S.fixLagEnabled then
+	F.applyPlasticFixLag()
+end
 if S.autoHopEnabled then
 	F.prefetchServersAsync(true)
 end
