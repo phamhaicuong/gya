@@ -87,8 +87,11 @@ local S = {
 	maskKeyStr = "M",
 	holdKeyStr = "F",
 
-	-- Ưu tiên Hop: 1 = Ping thấp + Ít người | 2 = Ping thấp nhất | 3 = Ít người nhất
+	-- Ưu tiên Hop: 1 = Ping ổn (<=180ms) + Ít người | 2 = Ping thấp trước | 3 = Ít người trước
 	hopPriority = 1,
+	goodPingThreshold = 180,
+	revisitMinutes = 12, -- Nhớ server đã ghé trong 12 phút (khớp chu kỳ 10-15p spawn Gya)
+	historyFileName = "GyaVisitedServers_" .. tostring(game.PlaceId) .. ".json",
 
 	-- Đánh Đầu Boss & Tốc độ bay/tween chuẩn 250
 	stayAtSpotForHead = true,
@@ -134,7 +137,7 @@ local S = {
 	lastTeamTry = 0,
 	teamTryCount = 0,
 
-	-- Thời gian chờ & Hop Server tốc độ cao (có Pre-fetch)
+	-- Thời gian chờ & Hop Server tốc độ cao (có Pre-fetch + Lưu file chống lặp SV)
 	inGameSince = nil,
 	noGyaWaitSeconds = 2.5,
 	postKillDelay = 2.2,
@@ -144,7 +147,7 @@ local S = {
 	isFetchingServers = false,
 	prefetchedAt = 0,
 	nextHopRetryAt = 0,
-	visitedJobs = { [game.JobId] = true },
+	visitedMap = {}, -- [JobId] = os.time() (lưu ra file giữa các lần hop)
 	serverQueue = {},
 
 	noclipActive = false,
@@ -184,8 +187,8 @@ miniStroke.Parent = UI.miniBtn
 
 UI.panel = Instance.new("Frame")
 UI.panel.Name = "GyaHunterPanel"
-UI.panel.Size = UDim2.new(0, 314, 0, 295)
-UI.panel.Position = UDim2.new(0, 14, 0.18, 0)
+UI.panel.Size = UDim2.new(0, 314, 0, 323)
+UI.panel.Position = UDim2.new(0, 14, 0.16, 0)
 UI.panel.BackgroundColor3 = Color3.fromRGB(245, 248, 255)
 UI.panel.BorderSizePixel = 0
 UI.panel.Active = true
@@ -216,7 +219,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -44, 1, 0)
 titleLbl.Position = UDim2.new(0, 10, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "AUTO GYA FULL (FIX LAG + 250)"
+titleLbl.Text = "AUTO GYA FULL (SMART HOP + 250)"
 titleLbl.TextColor3 = Color3.new(1, 1, 1)
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 11
@@ -324,23 +327,90 @@ makeMiniLabel(190, 163, 52, 24, "Giữ lì:")
 UI.holdKeyBox = makeBox(242, 163, 64, 24, S.holdKeyStr)
 
 -- Hàng 4: Ưu tiên Hop | Fix Lag Nhựa
-UI.hopPrefBtn = makeBtn(8,   193, 146, 26, "Hop: Ping + Ít người", Color3.fromRGB(30, 110, 230))
-UI.fixLagBtn  = makeBtn(160, 193, 146, 26, "Fix Lag Nhựa: ON",     Color3.fromRGB(20, 150, 110))
+UI.hopPrefBtn = makeBtn(8,   193, 146, 26, "Hop: Ping ổn + Ít", Color3.fromRGB(30, 110, 230))
+UI.fixLagBtn  = makeBtn(160, 193, 146, 26, "Fix Lag Nhựa: ON",  Color3.fromRGB(20, 150, 110))
 
--- Hàng 5: Kiểu đánh đầu | Tốc bay (250) | Thời gian quét Gya
-UI.headModeBtn = makeBtn(8, 225, 122, 26, "Đầu: Đứng tại chỗ", Color3.fromRGB(20, 150, 110))
-makeMiniLabel(136, 225, 26, 26, "Bay:")
-UI.speedBox = makeBox(163, 225, 44, 26, tostring(S.flySpeed))
-makeMiniLabel(213, 225, 34, 26, "Quét:")
-UI.waitBox  = makeBox(248, 225, 58, 26, tostring(S.noGyaWaitSeconds))
+-- Hàng 5: Kiểu đánh đầu | Xóa lịch sử SV đã ghé
+UI.headModeBtn     = makeBtn(8,   223, 146, 26, "Đầu: Đứng tại chỗ", Color3.fromRGB(20, 150, 110))
+UI.clearHistoryBtn = makeBtn(160, 223, 146, 26, "Xóa Lịch Sử SV",    Color3.fromRGB(130, 145, 175))
 
--- Hàng 6: Hop SV Ngay
-UI.hopNowBtn = makeBtn(8, 257, 298, 30, "Hop Server Tìm Gya Ngay", Color3.fromRGB(210, 75, 55))
+-- Hàng 6: Tốc bay (250) | Thời gian quét (s) | Nhớ SV (phút)
+makeMiniLabel(8, 253, 26, 26, "Bay:")
+UI.speedBox = makeBox(35, 253, 44, 26, tostring(S.flySpeed))
+
+makeMiniLabel(88, 253, 34, 26, "Quét:")
+UI.waitBox = makeBox(123, 253, 40, 26, tostring(S.noGyaWaitSeconds))
+
+makeMiniLabel(172, 253, 72, 26, "Nhớ SV(p):")
+UI.revisitBox = makeBox(246, 253, 60, 26, tostring(S.revisitMinutes))
+
+-- Hàng 7: Hop SV Ngay
+UI.hopNowBtn = makeBtn(8, 285, 298, 30, "Hop Server Tìm Gya Ngay", Color3.fromRGB(210, 75, 55))
 
 -- =========================================================================
 -- HÀM LOGIC (BẢNG F)
 -- =========================================================================
 local F = {}
+
+-- =========================================================================
+-- LƯU LỊCH SỬ SERVER ĐÃ GHÉ RA FILE (CHỐNG LẶP 2 SERVER)
+-- =========================================================================
+function F.pruneVisitedMap()
+	local nowSec = os.time()
+	local ttl = S.revisitMinutes * 60
+	for id, ts in pairs(S.visitedMap) do
+		if type(ts) ~= "number" or (nowSec - ts) >= ttl then
+			S.visitedMap[id] = nil
+		end
+	end
+end
+
+function F.countVisitedServers()
+	local n = 0
+	for _ in pairs(S.visitedMap) do
+		n += 1
+	end
+	return n
+end
+
+function F.saveVisitedServers()
+	F.pruneVisitedMap()
+	if type(writefile) ~= "function" then return end
+	pcall(function()
+		local encoded = HttpService:JSONEncode(S.visitedMap)
+		writefile(S.historyFileName, encoded)
+	end)
+end
+
+function F.loadVisitedServers()
+	S.visitedMap = {}
+	if type(isfile) == "function" and type(readfile) == "function" then
+		local okExists, exists = pcall(isfile, S.historyFileName)
+		if okExists and exists then
+			local okRead, raw = pcall(readfile, S.historyFileName)
+			if okRead and type(raw) == "string" and #raw > 0 then
+				local okDec, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+				if okDec and type(decoded) == "table" then
+					S.visitedMap = decoded
+				end
+			end
+		end
+	end
+	F.pruneVisitedMap()
+	-- Ghi nhận ngay server hiện tại vào lịch sử
+	if game.JobId and game.JobId ~= "" then
+		S.visitedMap[tostring(game.JobId)] = os.time()
+		F.saveVisitedServers()
+	end
+	UI.clearHistoryBtn.Text = string.format("Xóa LS SV (%d)", F.countVisitedServers())
+end
+
+function F.markServerVisited(jobId)
+	if not jobId or jobId == "" then return end
+	S.visitedMap[tostring(jobId)] = os.time()
+	F.saveVisitedServers()
+	UI.clearHistoryBtn.Text = string.format("Xóa LS SV (%d)", F.countVisitedServers())
+end
 
 -- =========================================================================
 -- 0) FIX LAG ĐỒ HỌA NHỰA (SMOOTHPLASTIC) — CHẠY NGAY KHI MỞ SCRIPT
@@ -364,7 +434,6 @@ end
 function F.optimizeObjectPlastic(obj)
 	if not obj or not obj.Parent then return end
 
-	-- Tắt toàn bộ hạt VFX gây tụt FPS (cả map lẫn chiêu Boss)
 	if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Smoke") or obj:IsA("Fire") or obj:IsA("Sparkles") then
 		pcall(function() obj.Enabled = false end)
 		return
@@ -374,7 +443,6 @@ function F.optimizeObjectPlastic(obj)
 		return
 	end
 
-	-- Không đụng vào part/decal của nhân vật người chơi để bảo toàn nhận diện Vũ khí & Mask
 	if F.isInsideAnyPlayerChar(obj) then
 		return
 	end
@@ -400,7 +468,6 @@ function F.applyPlasticFixLag()
 	S.fixLagRunning = true
 
 	task.spawn(function()
-		-- 1) Hạ chất lượng render & tối ưu ánh sáng / bầu trời
 		pcall(function()
 			settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
 		end)
@@ -445,7 +512,6 @@ function F.applyPlasticFixLag()
 			end
 		end
 
-		-- 2) Chuyển toàn bộ vật thể map sang đồ họa nhựa theo từng đợt (không đơ máy)
 		local list = workspace:GetDescendants()
 		for i = 1, #list do
 			if not S.fixLagEnabled then break end
@@ -455,7 +521,6 @@ function F.applyPlasticFixLag()
 			end
 		end
 
-		-- 3) Gắn lắng nghe tự động xử lý map/VFX mới sinh ra
 		if not S.fixLagHooked then
 			S.fixLagHooked = true
 			workspace.DescendantAdded:Connect(function(desc)
@@ -701,7 +766,7 @@ function F.handleAutoSelectCCG()
 end
 
 -- =========================================================================
--- 2) FIX TRIỆT ĐỂ RÚT VŨ KHÍ (1) & ĐEO MASK (M) KHÔNG BAO GIỜ QUÊN
+-- 2) RÚT VŨ KHÍ (1) & ĐEO MASK (M) KHÔNG BAO GIỜ QUÊN
 -- =========================================================================
 function F.hasVisibleParts(container)
 	if not container then return false end
@@ -720,7 +785,6 @@ function F.isWeaponEquipped()
 	local char = player.Character
 	if not char then return false end
 
-	-- 1) Ưu tiên nhận diện trực tiếp Quinque / Kagune đang hiện rõ trên người
 	for _, c in ipairs(char:GetChildren()) do
 		local low = string.lower(c.Name)
 		if (c:IsA("Model") or c:IsA("Folder")) and (string.find(low, "quinque", 1, true) or string.find(low, "kagune", 1, true)) then
@@ -728,7 +792,6 @@ function F.isWeaponEquipped()
 		end
 	end
 
-	-- 2) Kiểm tra Vali (Case) của CCG: CHỈ tính là đã rút khi Case đã tải đủ BasePart và toàn bộ đã ẩn
 	local caseObj = char:FindFirstChild("Case")
 	if caseObj then
 		local hasAnyCasePart = caseObj:FindFirstChildWhichIsA("BasePart", true) ~= nil
@@ -792,7 +855,6 @@ function F.isMaskEquipped()
 	local char = player.Character
 	if not char then return false end
 
-	-- 1) Kiểm tra BoolValue trạng thái Mask chính thức từ game
 	for _, container in ipairs({ char, char:FindFirstChild("ServerControl"), char:FindFirstChild("PlayerFolder"), player:FindFirstChild("PlayerFolder") }) do
 		if container then
 			for _, val in ipairs(container:GetChildren()) do
@@ -806,7 +868,6 @@ function F.isMaskEquipped()
 		end
 	end
 
-	-- 2) Kiểm tra đối tượng đặt tên trực tiếp là Mask / CustomMask / MaskModel
 	for _, name in ipairs({ "Mask", "CustomMask", "MaskModel" }) do
 		local m = char:FindFirstChild(name) or (char:FindFirstChild("Head") and char.Head:FindFirstChild(name))
 		if m and F.hasVisibleParts(m) then
@@ -814,8 +875,6 @@ function F.isMaskEquipped()
 		end
 	end
 
-	-- 3) Kiểm tra thay đổi part / tên trên đầu: CHỈ kích hoạt SAU KHI ĐÃ THỰC SỰ BẤM PHÍM M
-	-- (Chặn triệt để lỗi tóc/phụ kiện tải trễ làm bỏ qua bước bấm M)
 	if S.maskBaselineTaken and S.maskAttempts >= 1 and (os.clock() - S.lastMaskTry) >= 0.45 then
 		if F.countNonWeaponVisibleParts(char) > S.preMaskVisibleParts then
 			return true
@@ -845,14 +904,12 @@ function F.ensureWeaponAndMaskOncePerLife()
 	local char = player.Character
 	if not char or not S.inGameSince then return end
 
-	-- Chờ ClientControl tải xong & đủ 1.1s để game chắc chắn nhận phím (không bấm sớm khi vừa spawn)
 	local aliveTime = now - S.inGameSince
 	local hasClientControl = char:FindFirstChild("ClientControl") ~= nil
 	if aliveTime < 1.1 or (not hasClientControl and aliveTime < 2.8) then
 		return
 	end
 
-	-- Bước A: Rút vũ khí (phím 1) — chỉ kết thúc khi thực sự xác nhận đã rút (hoặc đủ 5 lần thử)
 	if S.autoEquipEnabled and not S.weaponDoneThisLife then
 		if F.isWeaponEquipped() then
 			S.weaponDoneThisLife = true
@@ -860,7 +917,6 @@ function F.ensureWeaponAndMaskOncePerLife()
 			return
 		end
 
-		-- Không bấm 1 khi đang giữ lì F để tránh bị nuốt phím
 		if not S.isHoldingF and (now - S.lastEquipTry) >= 1.65 then
 			if S.equipAttempts >= 5 then
 				S.weaponDoneThisLife = true
@@ -874,7 +930,6 @@ function F.ensureWeaponAndMaskOncePerLife()
 		return
 	end
 
-	-- Bước B: Đeo mặt nạ (phím M) — chạy sau khi đã xong rút vũ khí 0.9s, chụp mốc ngay trước lần bấm M đầu tiên
 	if S.autoMaskEnabled and not S.maskDoneThisLife then
 		local waitRef = math.max(S.lastEquipTry, S.weaponReadyAt)
 		if (now - waitRef) < 0.95 then return end
@@ -889,7 +944,6 @@ function F.ensureWeaponAndMaskOncePerLife()
 				S.maskDoneThisLife = true
 				return
 			end
-			-- Chụp mốc ngay sát khoảnh khắc bấm M lần đầu (khi phụ kiện nhân vật đã tải đầy đủ)
 			if S.maskAttempts == 0 then
 				F.snapshotPreMaskState(char)
 			end
@@ -994,7 +1048,6 @@ function F.maintainHoldF(hum)
 		return
 	end
 
-	-- Nếu vũ khí vẫn chưa rút ra (trường hợp vừa bật script ngay tại điểm đứng), đợi tối đa 1.8s cho rút xong vũ khí trước khi giữ F
 	local weaponOut = F.isWeaponEquipped()
 	if not S.isHoldingF and S.autoEquipEnabled and not S.weaponDoneThisLife and not weaponOut then
 		if S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 1.8 then
@@ -1246,7 +1299,7 @@ function F.computeCombatPlan()
 end
 
 -- =========================================================================
--- 5) HOP SERVER SIÊU NHANH (PRE-FETCH + ƯU TIÊN PING THẤP / ÍT NGƯỜI)
+-- 5) SMART HOP SERVER (NHỚ SV 12P + ƯU TIÊN PING ỔN / ÍT NGƯỜI + QUAY VÒNG ĐỀU)
 -- =========================================================================
 function F.httpGetJson(url)
 	local reqFunc = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
@@ -1269,24 +1322,50 @@ function F.httpGetJson(url)
 end
 
 function F.sortServerList(list)
-	if S.hopPriority == 2 then
-		table.sort(list, function(a, b)
-			if a.ping == b.ping then return a.playing < b.playing end
-			return a.ping < b.ping
-		end)
-	elseif S.hopPriority == 3 then
-		table.sort(list, function(a, b)
-			if a.playing == b.playing then return a.ping < b.ping end
-			return a.playing < b.playing
-		end)
-	else
-		table.sort(list, function(a, b)
-			local scoreA = a.ping + (a.playing * 10)
-			local scoreB = b.ping + (b.playing * 10)
-			if scoreA == scoreB then return a.ping < b.ping end
-			return scoreA < scoreB
-		end)
+	F.pruneVisitedMap()
+
+	-- Cập nhật trạng thái đã ghé mới nhất cho từng server trước khi xếp hạng
+	for _, sv in ipairs(list) do
+		sv.lastVisited = S.visitedMap[sv.id] or 0
 	end
+
+	table.sort(list, function(a, b)
+		local aNew = (a.lastVisited == 0)
+		local bNew = (b.lastVisited == 0)
+
+		-- 1) Luôn đi hết các server CHƯA ghé (hoặc đã quá 12 phút) trước
+		if aNew ~= bNew then
+			return aNew
+		end
+
+		-- 2) Nếu đã đi sạch toàn bộ server trong game -> quay vòng từ server LÂU NHẤT chưa vào
+		if not aNew and not bNew then
+			if a.lastVisited ~= b.lastVisited then
+				return a.lastVisited < b.lastVisited
+			end
+			return a.ping < b.ping
+		end
+
+		-- 3) Giữa các server mới chưa ghé -> ưu tiên mềm (vẫn giữ lại tất cả các SV khác ở phía sau)
+		if S.hopPriority == 2 then
+			if a.ping ~= b.ping then return a.ping < b.ping end
+			return a.playing < b.playing
+		elseif S.hopPriority == 3 then
+			if a.playing ~= b.playing then return a.playing < b.playing end
+			return a.ping < b.ping
+		else
+			-- Mặc định: Ưu tiên nhóm ping đủ dùng (<= 180ms) trước, trong cùng nhóm ưu tiên ít người hơn
+			local aGood = (a.ping <= S.goodPingThreshold)
+			local bGood = (b.ping <= S.goodPingThreshold)
+			if aGood ~= bGood then
+				return aGood
+			end
+			if a.playing ~= b.playing then
+				return a.playing < b.playing
+			end
+			return a.ping < b.ping
+		end
+	end)
 end
 
 function F.prefetchServersAsync(forceRefresh)
@@ -1298,9 +1377,14 @@ function F.prefetchServersAsync(forceRefresh)
 
 	S.isFetchingServers = true
 	task.spawn(function()
+		F.pruneVisitedMap()
 		local collected = {}
+		local seenIds = { [tostring(game.JobId)] = true }
+		local unvisitedCount = 0
 		local cursor = ""
-		for page = 1, 2 do
+
+		-- Quét tới 4 trang để lấy đủ toàn bộ danh sách server công khai (không bỏ sót các SV khác)
+		for page = 1, 4 do
 			local url = string.format(
 				"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true",
 				game.PlaceId
@@ -1313,29 +1397,29 @@ function F.prefetchServersAsync(forceRefresh)
 			if not data or type(data.data) ~= "table" then break end
 
 			for _, sv in ipairs(data.data) do
-				local id = sv.id
+				local id = sv.id and tostring(sv.id) or nil
 				local playing = tonumber(sv.playing) or 0
 				local maxP = tonumber(sv.maxPlayers) or 0
 				local rawPing = tonumber(sv.ping)
 				local ping = (rawPing and rawPing > 0) and math.floor(rawPing) or 999
 
-				if id and id ~= game.JobId and not S.visitedJobs[id] and playing > 0 and playing < maxP then
+				if id and not seenIds[id] and playing > 0 and playing < maxP then
+					seenIds[id] = true
+					local lastVis = S.visitedMap[id] or 0
+					if lastVis == 0 then
+						unvisitedCount += 1
+					end
 					table.insert(collected, {
 						id = id,
 						playing = playing,
 						maxPlayers = maxP,
 						ping = ping,
+						lastVisited = lastVis,
 					})
 				end
 			end
 
-			local goodLowPing = 0
-			for _, item in ipairs(collected) do
-				if item.ping <= 110 and item.playing <= 10 then
-					goodLowPing += 1
-				end
-			end
-			if goodLowPing >= 6 or #collected >= 35 or not data.nextPageCursor or data.nextPageCursor == "" then
+			if unvisitedCount >= 25 or not data.nextPageCursor or data.nextPageCursor == "" then
 				break
 			end
 
@@ -1357,13 +1441,21 @@ function F.tryTeleportNext()
 	if not nextSv then
 		S.isHopping = false
 		S.nextHopRetryAt = os.clock() + 2.0
-		UI.statusLbl.Text = "Hết DS server, tải lại sau 2s..."
+		UI.statusLbl.Text = "Hết DS server, quét lại sau 2s..."
 		return
 	end
 
-	S.visitedJobs[nextSv.id] = true
+	local prevVisited = S.visitedMap[nextSv.id] or 0
+	-- Đánh dấu & lưu file NGAY trước khi nhảy để sang SV mới không bị hop ngược lại
+	F.markServerVisited(nextSv.id)
+
 	local pLabel = (nextSv.ping < 999) and (tostring(nextSv.ping) .. "ms") or "?ms"
-	UI.statusLbl.Text = string.format("Vào SV: %s | %d/%d người...", pLabel, nextSv.playing, nextSv.maxPlayers)
+	if prevVisited == 0 then
+		UI.statusLbl.Text = string.format("Vào SV mới: %s | %d/%d người...", pLabel, nextSv.playing, nextSv.maxPlayers)
+	else
+		local minsAgo = math.max(1, math.floor((os.time() - prevVisited) / 60))
+		UI.statusLbl.Text = string.format("Quay vòng SV (%dp trước): %s | %d/%d...", minsAgo, pLabel, nextSv.playing, nextSv.maxPlayers)
+	end
 
 	local ok = pcall(function()
 		TeleportService:TeleportToPlaceInstance(game.PlaceId, nextSv.id, player)
@@ -1393,7 +1485,7 @@ function F.startServerHop(isManual)
 		return
 	end
 
-	UI.statusLbl.Text = "Đang quét nhanh SV ping thấp / ít người..."
+	UI.statusLbl.Text = "Đang quét danh sách server..."
 	task.spawn(function()
 		if not S.isFetchingServers then
 			F.prefetchServersAsync(true)
@@ -1405,7 +1497,6 @@ function F.startServerHop(isManual)
 		end
 
 		if #S.serverQueue == 0 then
-			S.visitedJobs = { [game.JobId] = true }
 			S.isHopping = false
 			S.nextHopRetryAt = os.clock() + 2.5
 			UI.statusLbl.Text = "API rate-limit / chưa thấy SV, thử lại sau 2.5s..."
@@ -1741,9 +1832,9 @@ end)
 
 do
 	local hopLabels = {
-		[1] = "Hop: Ping + Ít người",
-		[2] = "Hop: Ping thấp nhất",
-		[3] = "Hop: Ít người nhất",
+		[1] = "Hop: Ping ổn + Ít",
+		[2] = "Hop: Ping thấp trước",
+		[3] = "Hop: Ít người trước",
 	}
 	local hopColors = {
 		[1] = Color3.fromRGB(30, 110, 230),
@@ -1775,6 +1866,16 @@ UI.headModeBtn.MouseButton1Click:Connect(function()
 	UI.headModeBtn.BackgroundColor3 = S.stayAtSpotForHead and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(30, 110, 230)
 end)
 
+UI.clearHistoryBtn.MouseButton1Click:Connect(function()
+	S.visitedMap = { [tostring(game.JobId)] = os.time() }
+	F.saveVisitedServers()
+	UI.clearHistoryBtn.Text = "Xóa LS SV (1)"
+	UI.statusLbl.Text = "Đã xóa lịch sử SV đã ghé."
+	if S.autoHopEnabled then
+		F.prefetchServersAsync(true)
+	end
+end)
+
 UI.speedBox.FocusLost:Connect(function()
 	S.flySpeed = math.clamp(tonumber(UI.speedBox.Text) or 250, 60, 600)
 	UI.speedBox.Text = tostring(S.flySpeed)
@@ -1785,11 +1886,22 @@ UI.waitBox.FocusLost:Connect(function()
 	UI.waitBox.Text = tostring(S.noGyaWaitSeconds)
 end)
 
+UI.revisitBox.FocusLost:Connect(function()
+	S.revisitMinutes = math.clamp(math.floor(tonumber(UI.revisitBox.Text) or 12), 1, 60)
+	UI.revisitBox.Text = tostring(S.revisitMinutes)
+	F.saveVisitedServers()
+	UI.clearHistoryBtn.Text = string.format("Xóa LS SV (%d)", F.countVisitedServers())
+	if #S.serverQueue > 0 then
+		F.sortServerList(S.serverQueue)
+	end
+end)
+
 UI.hopNowBtn.MouseButton1Click:Connect(function()
 	F.startServerHop(true)
 end)
 
--- Chạy Fix Lag đồ họa nhựa & tải trước DS server ngay khi mở script
+-- Nạp lịch sử SV đã ghé + Chạy Fix Lag đồ họa nhựa + Tải trước DS server ngay khi mở script
+F.loadVisitedServers()
 if S.fixLagEnabled then
 	F.applyPlasticFixLag()
 end
