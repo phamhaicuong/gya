@@ -58,23 +58,25 @@ local S = {
 	holdFEnabled = true,
 	lockCamToTarget = true,
 
-	-- Phím PC chuẩn Ro-Ghoul: 1 = Vũ khí, M = Đeo mặt nạ, F = Giữ lì
+	-- Phím PC chuẩn Ro-Ghoul: 1 = Vũ khí, M = Mặt nạ, F = Giữ lì
 	weaponKeyStr = "1",
 	maskKeyStr = "M",
 	holdKeyStr = "F",
 
-	-- Chiến thuật đứng thẳng hàng 2 cục thịt ở MẶT SAU (BL/BR) -> Đứng đó đánh đầu Boss
-	pairMode = 1,      -- 1 = (FL-BL) rồi (FR-BR) | 2 = (FL-FR) rồi (BL-BR)
-	sidePref = 2,      -- 2 = Mặt Sau (BL/BR) [Mặc định] | 3 = Mặt Trước (FL/FR) | 1 = Tự động
-	wallMargin = 7,    -- Khoảng lùi sau mặt lưng tòa nhà (stud)
-	fallbackDist = 56, -- Khoảng đứng dự phòng trên đường thẳng nếu phía sau không có nhà chắn
+	-- Vị trí đứng trên đường thẳng 2 cục thịt + Xịch sang ngang
+	pairMode = 1,          -- 1 = (FL-BL) rồi (FR-BR) | 2 = (FL-FR) rồi (BL-BR)
+	sidePref = 2,          -- 2 = Mặt Sau (BL/BR) [Mặc định] | 3 = Mặt Trước (FL/FR)
+	standDist = 95,        -- Khoảng đứng xa lùi ra trên đường thẳng (25 -> 260 stud)
+	sideOffset = 0,        -- Độ xịch sang ngang vuông góc đường thẳng (-80 -> +80 stud)
+	stayAtSpotForHead = true, -- Đứng yên vị trí cặp cuối để đánh đầu Boss (hoặc trượt vào tâm)
 	flySpeed = 280,
 
 	lastKnownSacPos = {},
-	cachedBuildingSpots = {},
-	lastBuildingSpot = nil,
+	cachedLineSpots = {},
+	lastPairSpot = nil,
+	lastPairDirOut = Vector3.new(1, 0, 0),
 
-	-- Trạng thái giữ lì F thông minh (theo dõi animation chiêu + stun)
+	-- Trạng thái giữ lì F (không ngắt khi chồi dưới đất, chỉ giữ lại khi phun mồm làm ngắt chiêu)
 	isHoldingF = false,
 	isRepressingF = false,
 	fPressTime = 0,
@@ -89,16 +91,21 @@ local S = {
 	heavyStunSince = nil,
 	wasHeavyStunned = false,
 	heavyStunRecoverAt = 0,
-	hadStunTagThisHold = false,
 	prevWeaponEquipped = false,
 
-	-- Khóa đeo Mask & rút vũ khí 1 lần mỗi mạng sống (chết hồi sinh mới thao tác lại)
-	maskDoneThisLife = false,
+	-- Rút vũ khí & Đeo mặt nạ (cùng cơ chế thử lại có kiểm tra trạng thái, xong là khóa đến khi chết)
 	weaponDoneThisLife = false,
+	maskDoneThisLife = false,
 	lastEquipTry = 0,
+	lastMaskTry = 0,
 	equipAttempts = 0,
+	maskAttempts = 0,
+	maskBaselineTaken = false,
+	preMaskHeadParts = 0,
+	preMaskBillboardText = "",
+	preMaskCharChildren = {},
 
-	-- Trạng thái chọn phe CCG
+	-- Chọn phe CCG
 	isInvokingTeam = false,
 	lastTeamTry = 0,
 	teamTryCount = 0,
@@ -149,8 +156,8 @@ miniStroke.Parent = miniBtn
 
 local panel = Instance.new("Frame")
 panel.Name = "GyaHunterPanel"
-panel.Size = UDim2.new(0, 314, 0, 268)
-panel.Position = UDim2.new(0, 14, 0.20, 0)
+panel.Size = UDim2.new(0, 318, 0, 297)
+panel.Position = UDim2.new(0, 14, 0.18, 0)
 panel.BackgroundColor3 = Color3.fromRGB(245, 248, 255)
 panel.BorderSizePixel = 0
 panel.Active = true
@@ -181,7 +188,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -44, 1, 0)
 titleLbl.Position = UDim2.new(0, 10, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "AUTO GYA PC (MẶT SAU + MASK + F)"
+titleLbl.Text = "AUTO GYA PC (XA + XỊCH NGANG + MASK)"
 titleLbl.TextColor3 = Color3.new(1, 1, 1)
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 11
@@ -269,14 +276,14 @@ local function makeMiniLabel(x, y, w, h, text)
 end
 
 -- Hàng 1: Săn Gya | Auto Hop | Auto CCG
-local huntBtn    = makeBtn(8,   99, 96, 26, "Săn Gya: ON",  Color3.fromRGB(20, 150, 110))
-local autoHopBtn = makeBtn(109, 99, 96, 26, "Auto Hop: ON", Color3.fromRGB(210, 75, 55))
-local ccgBtn     = makeBtn(210, 99, 96, 26, "Auto CCG: ON", Color3.fromRGB(30, 110, 230))
+local huntBtn    = makeBtn(8,   99, 98, 26, "Săn Gya: ON",  Color3.fromRGB(20, 150, 110))
+local autoHopBtn = makeBtn(110, 99, 98, 26, "Auto Hop: ON", Color3.fromRGB(210, 75, 55))
+local ccgBtn     = makeBtn(212, 99, 98, 26, "Auto CCG: ON", Color3.fromRGB(30, 110, 230))
 
 -- Hàng 2: Rút VK | Auto Mask | Giữ lì F
-local equipToggleBtn = makeBtn(8,   131, 96, 26, "Rút VK: ON",   Color3.fromRGB(20, 150, 110))
-local maskToggleBtn  = makeBtn(109, 131, 96, 26, "Mask: ON",     Color3.fromRGB(20, 150, 110))
-local holdFBtn       = makeBtn(210, 131, 96, 26, "Giữ lì F: ON", Color3.fromRGB(20, 150, 110))
+local equipToggleBtn = makeBtn(8,   131, 98, 26, "Rút VK: ON",   Color3.fromRGB(20, 150, 110))
+local maskToggleBtn  = makeBtn(110, 131, 98, 26, "Mask: ON",     Color3.fromRGB(20, 150, 110))
+local holdFBtn       = makeBtn(212, 131, 98, 26, "Giữ lì F: ON", Color3.fromRGB(20, 150, 110))
 
 -- Hàng 3: Phím PC (VK: 1 | Mask: M | Giữ lì: F)
 makeMiniLabel(8, 163, 48, 24, "Phím VK:")
@@ -285,20 +292,30 @@ local weaponKeyBox = makeBox(58, 163, 38, 24, S.weaponKeyStr)
 makeMiniLabel(104, 163, 40, 24, "Mask:")
 local maskKeyBox = makeBox(144, 163, 38, 24, S.maskKeyStr)
 
-makeMiniLabel(190, 163, 52, 24, "Giữ lì:")
-local holdKeyBox = makeBox(242, 163, 64, 24, S.holdKeyStr)
+makeMiniLabel(192, 163, 52, 24, "Giữ lì:")
+local holdKeyBox = makeBox(244, 163, 66, 24, S.holdKeyStr)
 
--- Hàng 4: Hướng cặp 2 cục | Mặt đứng (mặc định Mặt Sau)
-local pairModeBtn = makeBtn(8,   195, 146, 26, "Cặp: FL-BL | FR-BR", Color3.fromRGB(30, 110, 230))
-local sidePrefBtn = makeBtn(160, 195, 146, 26, "Mặt: Sau (BL/BR)",   Color3.fromRGB(20, 150, 110))
+-- Hàng 4: Cặp 2 cục | Mặt đứng (Mặc định Mặt Sau)
+local pairModeBtn = makeBtn(8,   193, 148, 26, "Cặp: FL-BL | FR-BR", Color3.fromRGB(30, 110, 230))
+local sidePrefBtn = makeBtn(162, 193, 148, 26, "Mặt: Sau (BL/BR)",   Color3.fromRGB(20, 150, 110))
 
--- Hàng 5: Lùi nhà | Tốc bay | Hop SV Ngay
-makeMiniLabel(8, 229, 52, 28, "Lùi nhà:")
-local marginBox = makeBox(60, 229, 44, 28, tostring(S.wallMargin))
+-- Hàng 5: Đứng Xa trên đường thẳng & Xịch sang ngang (◄ / ►)
+makeMiniLabel(8, 225, 24, 26, "Xa:")
+local distMinusBtn = makeBtn(33, 225, 22, 26, "-", Color3.fromRGB(30, 110, 230))
+local distBox      = makeBox(57, 225, 40, 26, tostring(S.standDist))
+local distPlusBtn  = makeBtn(99, 225, 22, 26, "+", Color3.fromRGB(30, 110, 230))
 
-makeMiniLabel(110, 229, 30, 28, "Bay:")
-local speedBox  = makeBox(142, 229, 52, 28, tostring(S.flySpeed))
-local hopNowBtn = makeBtn(200, 229, 106, 28, "Hop SV Ngay", Color3.fromRGB(210, 75, 55))
+makeMiniLabel(130, 225, 42, 26, "Ngang:")
+local sideLeftBtn  = makeBtn(174, 225, 26, 26, "◄", Color3.fromRGB(30, 110, 230))
+local sideBox      = makeBox(202, 225, 44, 26, tostring(S.sideOffset))
+local sideRightBtn = makeBtn(248, 225, 26, 26, "►", Color3.fromRGB(30, 110, 230))
+local sideZeroBtn  = makeBtn(278, 225, 32, 26, "0", Color3.fromRGB(130, 145, 175))
+
+-- Hàng 6: Kiểu đánh đầu | Tốc bay | Hop SV Ngay
+local headModeBtn = makeBtn(8, 257, 108, 30, "Đầu: Đứng yên", Color3.fromRGB(20, 150, 110))
+makeMiniLabel(122, 257, 28, 30, "Bay:")
+local speedBox    = makeBox(150, 257, 48, 30, tostring(S.flySpeed))
+local hopNowBtn   = makeBtn(204, 257, 106, 30, "Hop SV Ngay", Color3.fromRGB(210, 75, 55))
 
 -- =========================================================================
 -- HÀM GỬI PHÍM PC
@@ -531,7 +548,7 @@ local function handleAutoSelectCCG()
 end
 
 -- =========================================================================
--- RÚT VŨ KHÍ (1) & AUTO MASK (M) ĐÚNG 1 LẦN MỖI MẠNG SỐNG (KHÔNG BẤM LẶP)
+-- RÚT VŨ KHÍ (1) & ĐEO MẶT NẠ (M) CÙNG CƠ CHẾ XÁC NHẬN, KHÓA ĐẾN KHI CHẾT
 -- =========================================================================
 local function hasVisibleParts(container)
 	if not container then return false end
@@ -564,21 +581,91 @@ local function isWeaponEquipped()
 	return false
 end
 
+local function countVisiblePartsInHead(char)
+	local head = char and char:FindFirstChild("Head")
+	if not head then return 0 end
+	local count = 0
+	for _, d in ipairs(head:GetDescendants()) do
+		if d:IsA("BasePart") and d.Transparency < 0.92 then
+			count += 1
+		end
+	end
+	return count
+end
+
+local function getOverheadBillboardText(char)
+	if not char then return "" end
+	local texts = {}
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BillboardGui") then
+			for _, lbl in ipairs(d:GetDescendants()) do
+				if lbl:IsA("TextLabel") and lbl.Text ~= "" then
+					table.insert(texts, lbl.Text)
+				end
+			end
+		end
+	end
+	return table.concat(texts, "|")
+end
+
+local function snapshotPreMaskState(char)
+	S.maskBaselineTaken = true
+	S.preMaskHeadParts = countVisiblePartsInHead(char)
+	S.preMaskBillboardText = getOverheadBillboardText(char)
+	S.preMaskCharChildren = {}
+	for _, c in ipairs(char:GetChildren()) do
+		S.preMaskCharChildren[c] = true
+	end
+end
+
 local function isMaskEquipped()
 	local char = player.Character
 	if not char then return false end
 
-	local maskObj = char:FindFirstChild("Mask") or char:FindFirstChild("CustomMask")
-	if maskObj and hasVisibleParts(maskObj) then
-		return true
+	-- 1) Kiểm tra BoolValue/Attribute trạng thái Mask nếu game cung cấp
+	for _, container in ipairs({ char, char:FindFirstChild("ServerControl"), char:FindFirstChild("PlayerFolder"), player:FindFirstChild("PlayerFolder") }) do
+		if container then
+			for _, val in ipairs(container:GetChildren()) do
+				if val:IsA("BoolValue") then
+					local low = string.lower(val.Name)
+					if low == "mask" or low == "maskon" or low == "masked" or low == "wearingmask" then
+						if val.Value == true then return true end
+					end
+				end
+			end
+		end
 	end
-	local head = char:FindFirstChild("Head")
-	if head then
-		local headMask = head:FindFirstChild("Mask") or head:FindFirstChild("CustomMask")
-		if headMask and hasVisibleParts(headMask) then
+
+	-- 2) Kiểm tra đối tượng Mask hiện hữu (hoặc mới xuất hiện sau khi bấm M)
+	if S.maskBaselineTaken then
+		if countVisiblePartsInHead(char) > S.preMaskHeadParts then
+			return true
+		end
+		local nowBillboard = getOverheadBillboardText(char)
+		if S.preMaskBillboardText ~= "" and nowBillboard ~= S.preMaskBillboardText then
+			return true
+		end
+		for _, c in ipairs(char:GetChildren()) do
+			if not S.preMaskCharChildren[c] then
+				local low = string.lower(c.Name)
+				if (c:IsA("Model") or c:IsA("Accessory") or c:IsA("BasePart"))
+					and not string.find(low, "quinque", 1, true)
+					and not string.find(low, "kagune", 1, true)
+					and hasVisibleParts(c) then
+					return true
+				end
+			end
+		end
+	end
+
+	-- 3) Kiểm tra tên trực tiếp "Mask" / "CustomMask" (chỉ tính nếu có phần nhìn thấy)
+	for _, name in ipairs({ "Mask", "CustomMask", "MaskModel" }) do
+		local m = char:FindFirstChild(name) or (char:FindFirstChild("Head") and char.Head:FindFirstChild(name))
+		if m and hasVisibleParts(m) then
 			return true
 		end
 	end
+
 	return false
 end
 
@@ -587,38 +674,52 @@ local function ensureWeaponAndMaskOncePerLife()
 	local char = player.Character
 	if not char or not S.inGameSince then return end
 
-	-- Chờ tối thiểu 0.9s sau khi spawn để ClientControl nhận phím chuẩn
 	local aliveTime = now - S.inGameSince
-	if aliveTime < 0.9 then return end
+	if aliveTime < 1.0 then return end
 
-	-- 1) Rút vũ khí (phím 1)
+	-- Bước A: Rút vũ khí (phím 1) trước
 	if S.autoEquipEnabled and not S.weaponDoneThisLife then
 		if isWeaponEquipped() then
 			S.weaponDoneThisLife = true
-		elseif (now - S.lastEquipTry) >= 2.2 then
+		elseif (now - S.lastEquipTry) >= 2.1 then
 			S.lastEquipTry = now
 			S.equipAttempts += 1
 			pressPCKey(resolveKeyCode(S.weaponKeyStr, Enum.KeyCode.One))
 			local hasCase = char:FindFirstChild("Case") ~= nil
-			if not hasCase or S.equipAttempts >= 2 then
+			if (not hasCase and S.equipAttempts >= 1) or S.equipAttempts >= 3 then
 				S.weaponDoneThisLife = true
 			end
 		end
+		return -- Đợi hoàn tất rút vũ khí trước để phím M không bị nuốt bởi hoạt ảnh rút vũ khí
 	end
 
-	-- 2) Đeo mặt nạ (phím M) ĐÚNG 1 LẦN duy nhất cho đến khi chết & hồi sinh
+	-- Bước B: Đeo mặt nạ (phím M) — giống hệt cơ chế vũ khí (chờ xong rút VK + 1.6s, thử tối đa 3 lần, đeo xong khóa cứng)
 	if S.autoMaskEnabled and not S.maskDoneThisLife then
+		if (now - S.lastEquipTry) < 1.6 then return end
+
+		if not S.maskBaselineTaken then
+			snapshotPreMaskState(char)
+		end
+
 		if isMaskEquipped() then
 			S.maskDoneThisLife = true
-		elseif aliveTime >= 1.6 and (now - S.lastEquipTry) >= 0.65 then
-			S.maskDoneThisLife = true -- Khóa ngay để tuyệt đối không tháo ra đeo lại
+			return
+		end
+
+		if (now - S.lastMaskTry) >= 2.2 then
+			if S.maskAttempts >= 3 then
+				S.maskDoneThisLife = true
+				return
+			end
+			S.lastMaskTry = now
+			S.maskAttempts += 1
 			pressPCKey(resolveKeyCode(S.maskKeyStr, Enum.KeyCode.M))
 		end
 	end
 end
 
 -- =========================================================================
--- GIỮ LÌ F THÔNG MINH: GIỮ LIỀN KHI STUN NHẸ, TỰ ẤN LẠI F KHI BỊ NGẮT CHIÊU
+-- GIỮ LÌ F: BỎ QUA CHỒI DƯỚI ĐẤT, CHỈ NHẢ & GIỮ LẠI KHI PHUN TỪ MỒM NGẮT CHIÊU
 -- =========================================================================
 local function getPlayingAnimIds(hum)
 	local ids = {}
@@ -630,9 +731,7 @@ local function getPlayingAnimIds(hum)
 
 	for _, track in ipairs(tracks) do
 		if track.IsPlaying and track.Animation and track.Animation.AnimationId ~= "" then
-			local id = track.Animation.AnimationId
-			local nameLow = string.lower(track.Name or "")
-			ids[id] = nameLow
+			ids[track.Animation.AnimationId] = string.lower(track.Name or "")
 		end
 	end
 	return ids
@@ -647,10 +746,6 @@ local function isLikelyStunAnimName(nameLow)
 		or string.find(nameLow, "flinch", 1, true) ~= nil
 end
 
-local function snapshotIdleAnimations(hum)
-	S.idleAnimIds = getPlayingAnimIds(hum)
-end
-
 local function isHeavyStunned(hum)
 	if not hum or hum.Health <= 0 then return true end
 	if hum.PlatformStand or hum.Sit then return true end
@@ -661,21 +756,10 @@ local function isHeavyStunned(hum)
 		or state == Enum.HumanoidStateType.Dead
 end
 
-local function hasGameStunTag(char)
-	if not char then return false end
-	for _, obj in ipairs(char:GetChildren()) do
-		local low = string.lower(obj.Name)
-		if string.find(low, "stun", 1, true) or string.find(low, "ragdoll", 1, true) or string.find(low, "knock", 1, true) then
-			return true
-		end
-	end
-	return false
-end
-
 local function startHoldingF(hum)
 	if S.isHoldingF or S.isRepressingF then return end
 	if hum then
-		snapshotIdleAnimations(hum)
+		S.idleAnimIds = getPlayingAnimIds(hum)
 	end
 	if holdPCKeyDown(resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F)) then
 		S.isHoldingF = true
@@ -685,7 +769,6 @@ local function startHoldingF(hum)
 		S.candidateFAnimSince = nil
 		S.fAnimSeenThisHold = false
 		S.fAnimLostAt = nil
-		S.hadStunTagThisHold = false
 	end
 end
 
@@ -698,7 +781,6 @@ local function stopHoldingF()
 	S.candidateFAnimSince = nil
 	S.fAnimSeenThisHold = false
 	S.fAnimLostAt = nil
-	S.hadStunTagThisHold = false
 	releasePCKeyUp(resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F))
 end
 
@@ -709,7 +791,7 @@ local function repressHoldF(hum)
 		S.isHoldingF = false
 		releasePCKeyUp(resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F))
 	end
-	task.delay(0.10, function()
+	task.delay(0.12, function()
 		S.isRepressingF = false
 		if S.autoGyaEnabled and S.holdFEnabled and hum and hum.Health > 0 and not isHeavyStunned(hum) then
 			startHoldingF(hum)
@@ -717,7 +799,7 @@ local function repressHoldF(hum)
 	end)
 end
 
-local function maintainHoldF(char, hum)
+local function maintainHoldF(hum)
 	local now = os.clock()
 
 	if not S.holdFEnabled then
@@ -726,13 +808,13 @@ local function maintainHoldF(char, hum)
 	end
 	if S.isRepressingF then return end
 
-	-- Đợi vũ khí rút ra xong (hoặc tối đa 2.2s sau khi tới điểm đứng) mới bấm giữ F lần đầu
+	-- Đợi rút vũ khí xong (hoặc tối đa 2.2s sau khi tới điểm đứng) mới bấm giữ F lần đầu
 	local weaponOut = isWeaponEquipped()
 	if not S.isHoldingF and not weaponOut and S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 2.2 then
 		return
 	end
 
-	-- Nếu vũ khí vừa mới rút ra ngay sau lúc lỡ giữ F tay không -> giữ lại 1 nhịp duy nhất
+	-- Nếu vũ khí vừa mới rút ra sau khi lỡ giữ F tay không -> nhấn giữ lại 1 nhịp duy nhất
 	if weaponOut and not S.prevWeaponEquipped and S.isHoldingF then
 		S.prevWeaponEquipped = true
 		repressHoldF(hum)
@@ -740,11 +822,11 @@ local function maintainHoldF(char, hum)
 	end
 	S.prevWeaponEquipped = weaponOut
 
-	-- 1) Xử lý STUN NẶNG (Ragdoll / PlatformStand / Sit)
+	-- 1) Chỉ ngắt giữ F khi bị STUN NẶNG / NGÃ (chiêu phun từ mồm) kéo dài >= 0.30s
 	if isHeavyStunned(hum) then
 		if not S.heavyStunSince then
 			S.heavyStunSince = now
-		elseif (now - S.heavyStunSince) >= 0.22 then
+		elseif (now - S.heavyStunSince) >= 0.30 then
 			S.wasHeavyStunned = true
 			if S.isHoldingF then
 				stopHoldingF()
@@ -757,7 +839,7 @@ local function maintainHoldF(char, hum)
 
 	if S.wasHeavyStunned then
 		if S.heavyStunRecoverAt == 0 then
-			S.heavyStunRecoverAt = now + 0.18
+			S.heavyStunRecoverAt = now + 0.25
 			return
 		end
 		if now < S.heavyStunRecoverAt then
@@ -774,16 +856,12 @@ local function maintainHoldF(char, hum)
 		return
 	end
 
-	-- 2) Giám sát animation chiêu F:
-	-- Chiêu F vẫn chạy (kể cả khi ăn stun thường) -> giữ nguyên không nhả
-	-- Animation chiêu F bị ngắt hẳn -> tự nhả & nhấn giữ lại F
+	-- 2) Giám sát hoạt ảnh giữ chiêu F:
+	-- Chiêu chồi từ dưới đất lên KHÔNG làm tắt hoạt ảnh F -> giữ lì liên tục, tuyệt đối không nhả
+	-- Chiêu phun từ mồm làm tắt hẳn hoạt ảnh F (>= 0.90s liên tục) -> tự nhả & nhấn giữ lì lại F
 	local playing = getPlayingAnimIds(hum)
-	local stunTagged = hasGameStunTag(char)
-	if stunTagged then
-		S.hadStunTagThisHold = true
-	end
-
 	local fIsAnimating = false
+
 	if S.knownFAnimId and playing[S.knownFAnimId] then
 		fIsAnimating = true
 		S.activeFAnimId = S.knownFAnimId
@@ -797,7 +875,7 @@ local function maintainHoldF(char, hum)
 				if S.candidateFAnimId ~= animId then
 					S.candidateFAnimId = animId
 					S.candidateFAnimSince = now
-				elseif (now - S.candidateFAnimSince) >= 0.35 then
+				elseif (now - S.candidateFAnimSince) >= 0.45 then
 					S.activeFAnimId = animId
 					S.knownFAnimId = animId
 					S.fAnimSeenThisHold = true
@@ -810,32 +888,27 @@ local function maintainHoldF(char, hum)
 
 	if fIsAnimating then
 		S.fAnimLostAt = nil
-		S.hadStunTagThisHold = false
 		return
 	end
 
+	-- Chỉ kích hoạt bấm giữ lại F nếu hoạt ảnh chiêu F đã mất hẳn >= 0.90s (tránh nhầm chiêu chồi đất)
 	if S.fAnimSeenThisHold then
 		if not S.fAnimLostAt then
 			S.fAnimLostAt = now
-		elseif (now - S.fAnimLostAt) >= 0.35 and not stunTagged then
+		elseif (now - S.fAnimLostAt) >= 0.90 then
 			repressHoldF(hum)
 		end
 		return
 	end
 
-	if S.knownFAnimId and (now - S.fPressTime) >= 1.25 and not stunTagged then
-		repressHoldF(hum)
-		return
-	end
-
-	if not S.knownFAnimId and S.hadStunTagThisHold and not stunTagged and (now - S.fPressTime) >= 0.8 then
-		S.hadStunTagThisHold = false
+	-- Nếu đã biết hoạt ảnh F từ trước nhưng lần giữ này quá 1.6s chưa lên chiêu (do bấm lúc đang bị phun/CD)
+	if S.knownFAnimId and (now - S.fPressTime) >= 1.60 then
 		repressHoldF(hum)
 	end
 end
 
 -- =========================================================================
--- QUÉT GYA 2 LỚP + ĐỨNG THẲNG HÀNG 2 CỤC THỊT Ở MẶT SAU (BL/BR)
+-- QUÉT GYA 2 LỚP + ĐỨNG XA TRÊN ĐƯỜNG THẲNG + TRƯỢT XỊCH SANG NGANG MƯỢT
 -- =========================================================================
 local function getTargetPart(model)
 	if not model then return nil end
@@ -922,7 +995,8 @@ local function getAliveMainGya(gyaSpawn)
 	return nil, nil, nil
 end
 
-local function scanSideForBuildingShelter(originPos, dir, myChar, gyaSpawn)
+-- Đặt đứng đúng khoảng cách S.standDist + xịch ngang S.sideOffset; nếu đụng tường tự lùi thêm ra ngoài cho thoáng
+local function findClearSpotAtDistance(anchorPos, dirOut, sideDir, baseDist, sideOffset, myChar, gyaSpawn)
 	local excludeList = { myChar }
 	if gyaSpawn then table.insert(excludeList, gyaSpawn) end
 
@@ -934,142 +1008,77 @@ local function scanSideForBuildingShelter(originPos, dir, myChar, gyaSpawn)
 	rayParams.FilterType = Enum.RaycastFilterType.Exclude
 	rayParams.FilterDescendantsInstances = excludeList
 
-	local seenBuilding = false
+	local sideShift = sideDir * sideOffset
 
-	for d = 8, 175, 2.5 do
-		local testXZ = Vector3.new(originPos.X + dir.X * d, originPos.Y + 6, originPos.Z + dir.Z * d)
-		local hits = workspace:GetPartBoundsInBox(CFrame.new(testXZ), Vector3.new(4.0, 8.0, 4.0), overlapParams)
+	for extra = 0, 96, 3 do
+		local d = baseDist + extra
+		local fx = anchorPos.X + dirOut.X * d + sideShift.X
+		local fz = anchorPos.Z + dirOut.Z * d + sideShift.Z
 
-		local isInsideBuilding = false
-		for _, p in ipairs(hits) do
-			if p.CanCollide and p.Transparency < 0.85 and (p.Size.Y >= 8 or p.Size.Magnitude >= 14) then
+		local floorHit = workspace:Raycast(Vector3.new(fx, anchorPos.Y + 35, fz), Vector3.new(0, -70, 0), rayParams)
+		local fy = floorHit and (floorHit.Position.Y + 3.1) or (anchorPos.Y + 1.5)
+
+		local blocked = false
+		for _, p in ipairs(workspace:GetPartBoundsInBox(CFrame.new(fx, fy + 2.2, fz), Vector3.new(3.2, 5.5, 3.2), overlapParams)) do
+			if p.CanCollide and p.Transparency < 0.85 then
 				local ancModel = p:FindFirstAncestorOfClass("Model")
 				if not ancModel or not ancModel:FindFirstChildOfClass("Humanoid") then
-					isInsideBuilding = true
+					blocked = true
 					break
 				end
 			end
 		end
 
-		if isInsideBuilding then
-			seenBuilding = true
-		elseif seenBuilding then
-			local skyCheck = workspace:Raycast(Vector3.new(testXZ.X, originPos.Y + 3, testXZ.Z), Vector3.new(0, 95, 0), rayParams)
-			if not skyCheck then
-				local openCheckPos = Vector3.new(
-					originPos.X + dir.X * (d + S.wallMargin + 4),
-					originPos.Y + 5,
-					originPos.Z + dir.Z * (d + S.wallMargin + 4)
-				)
-				local backBlocked = false
-				for _, bh in ipairs(workspace:GetPartBoundsInBox(CFrame.new(openCheckPos), Vector3.new(3.5, 6.0, 3.5), overlapParams)) do
-					if bh.CanCollide and bh.Transparency < 0.85 then
-						backBlocked = true
-						break
-					end
-				end
-
-				if not backBlocked then
-					local finalDist = d + S.wallMargin
-					local finalX = originPos.X + dir.X * finalDist
-					local finalZ = originPos.Z + dir.Z * finalDist
-					local floorHit = workspace:Raycast(Vector3.new(finalX, originPos.Y + 28, finalZ), Vector3.new(0, -60, 0), rayParams)
-					local finalY = floorHit and (floorHit.Position.Y + 3.1) or (originPos.Y + 1.5)
-
-					return {
-						pos = Vector3.new(finalX, finalY, finalZ),
-						dist = finalDist,
-					}
-				end
-			end
-		end
-	end
-
-	return nil
-end
-
-local function findClearOpenSpotOnLine(originPos, dir, myChar, gyaSpawn)
-	local excludeList = { myChar }
-	if gyaSpawn then table.insert(excludeList, gyaSpawn) end
-
-	local overlapParams = OverlapParams.new()
-	overlapParams.FilterType = Enum.RaycastFilterType.Exclude
-	overlapParams.FilterDescendantsInstances = excludeList
-
-	local rayParams = RaycastParams.new()
-	rayParams.FilterType = Enum.RaycastFilterType.Exclude
-	rayParams.FilterDescendantsInstances = excludeList
-
-	for _, tryD in ipairs({ S.fallbackDist, 42, 32, 68, 82, 24 }) do
-		local fx = originPos.X + dir.X * tryD
-		local fz = originPos.Z + dir.Z * tryD
-		local floorHit = workspace:Raycast(Vector3.new(fx, originPos.Y + 28, fz), Vector3.new(0, -60, 0), rayParams)
-		local fy = floorHit and (floorHit.Position.Y + 3.1) or (originPos.Y + 1.5)
-
-		local blocked = false
-		for _, p in ipairs(workspace:GetPartBoundsInBox(CFrame.new(fx, fy + 1.5, fz), Vector3.new(3.0, 5.0, 3.0), overlapParams)) do
-			if p.CanCollide and p.Transparency < 0.85 then
-				blocked = true
-				break
-			end
-		end
 		if not blocked then
-			return Vector3.new(fx, fy, fz)
+			-- Đảm bảo đứng ngoài trời (không bị kẹt trong ruột tòa nhà rỗng)
+			local skyHit = workspace:Raycast(Vector3.new(fx, fy + 2.5, fz), Vector3.new(0, 90, 0), rayParams)
+			if not skyHit then
+				return Vector3.new(fx, fy, fz), d
+			end
 		end
 	end
 
-	local fx = originPos.X + dir.X * S.fallbackDist
-	local fz = originPos.Z + dir.Z * S.fallbackDist
-	local floorHit = workspace:Raycast(Vector3.new(fx, originPos.Y + 28, fz), Vector3.new(0, -60, 0), rayParams)
-	local fy = floorHit and (floorHit.Position.Y + 3.1) or (originPos.Y + 1.5)
-	return Vector3.new(fx, fy, fz)
+	local fx = anchorPos.X + dirOut.X * baseDist + sideShift.X
+	local fz = anchorPos.Z + dirOut.Z * baseDist + sideShift.Z
+	local floorHit = workspace:Raycast(Vector3.new(fx, anchorPos.Y + 35, fz), Vector3.new(0, -70, 0), rayParams)
+	local fy = floorHit and (floorHit.Position.Y + 3.1) or (anchorPos.Y + 1.5)
+	return Vector3.new(fx, fy, fz), baseDist
 end
 
-local function resolveSpotOnLine(pairKey, posFront, posBack, myChar, gyaSpawn)
-	local cacheKey = pairKey .. "_" .. tostring(S.sidePref) .. "_" .. tostring(S.wallMargin)
-	if S.cachedBuildingSpots[cacheKey] then
-		return S.cachedBuildingSpots[cacheKey]
+local function resolveLineSpot(pairKey, posFront, posBack, myChar, gyaSpawn)
+	local cacheKey = string.format("%s_%d_%d_%d", pairKey, S.sidePref, S.standDist, S.sideOffset)
+	if S.cachedLineSpots[cacheKey] then
+		return S.cachedLineSpots[cacheKey]
 	end
 
-	local lineVec = Vector3.new(posFront.X - posBack.X, 0, posFront.Z - posBack.Z)
-	local dirFront = (lineVec.Magnitude > 1) and lineVec.Unit or Vector3.new(-1, 0, 0)
-	local dirBack = -dirFront
+	-- Trục đường thẳng nối 2 cục thịt: posFront (FL/FR) <-> posBack (BL/BR)
+	local lineVec = Vector3.new(posBack.X - posFront.X, 0, posBack.Z - posFront.Z)
+	local dirBack = (lineVec.Magnitude > 1) and lineVec.Unit or Vector3.new(1, 0, 0) -- hướng Mặt Sau (+X)
+	local dirOut = (S.sidePref == 3) and (-dirBack) or dirBack
+	local anchor = (S.sidePref == 3) and posFront or posBack
+	local farSac = (S.sidePref == 3) and posBack or posFront
 
-	local spotFront = (S.sidePref ~= 2) and scanSideForBuildingShelter(posFront, dirFront, myChar, gyaSpawn) or nil
-	local spotBack  = (S.sidePref ~= 3) and scanSideForBuildingShelter(posBack,  dirBack,  myChar, gyaSpawn) or nil
+	-- Vector vuông góc để xịch sang ngang (trái/phải nhìn từ vị trí đứng hướng về Boss)
+	local lookForward = -dirOut
+	local sideDir = Vector3.new(-lookForward.Z, 0, lookForward.X)
 
-	local chosen = nil
-	local chosenAim = posFront
+	local standPos, actualDist = findClearSpotAtDistance(anchor, dirOut, sideDir, S.standDist, S.sideOffset, myChar, gyaSpawn)
 
-	if S.sidePref == 2 then
-		chosen = spotBack and spotBack.pos or findClearOpenSpotOnLine(posBack, dirBack, myChar, gyaSpawn)
-		chosenAim = posFront
-	elseif S.sidePref == 3 then
-		chosen = spotFront and spotFront.pos or findClearOpenSpotOnLine(posFront, dirFront, myChar, gyaSpawn)
-		chosenAim = posBack
-	else
-		if spotBack and spotFront then
-			if spotBack.dist <= spotFront.dist then
-				chosen = spotBack.pos
-				chosenAim = posFront
-			else
-				chosen = spotFront.pos
-				chosenAim = posBack
-			end
-		elseif spotBack then
-			chosen = spotBack.pos
-			chosenAim = posFront
-		elseif spotFront then
-			chosen = spotFront.pos
-			chosenAim = posBack
-		else
-			chosen = findClearOpenSpotOnLine(posBack, dirBack, myChar, gyaSpawn)
-			chosenAim = posFront
-		end
-	end
+	-- Nhắm thẳng dọc trục 2 cục (giữ thẳng hàng xuyên qua 2 cục thịt)
+	local aimPos = Vector3.new(
+		farSac.X + sideDir.X * (S.sideOffset * 0.25),
+		anchor.Y,
+		farSac.Z + sideDir.Z * (S.sideOffset * 0.25)
+	)
 
-	local result = { pos = chosen, aim = chosenAim }
-	S.cachedBuildingSpots[cacheKey] = result
+	local result = {
+		pos = standPos,
+		aim = aimPos,
+		dirOut = dirOut,
+		sideDir = sideDir,
+		actualDist = actualDist,
+	}
+	S.cachedLineSpots[cacheKey] = result
 	return result
 end
 
@@ -1104,11 +1113,13 @@ local function computeBossCombatPlan(myChar, myRoot)
 		return nil
 	end
 
+	local bossCenter = (mainHead and mainHead.Position) or Vector3.new(-575, 66, 272)
+
 	local pairsToClear = (S.pairMode == 2)
 		and { { "FL", "FR" }, { "BL", "BR" } }
 		or  { { "FL", "BL" }, { "FR", "BR" } }
 
-	-- 1) Đánh từng cặp 2 cục thịt thẳng hàng ở MẶT SAU trước
+	-- 1) Đánh từng cặp 2 cục thịt thẳng hàng (mặc định Mặt Sau, đứng xa theo S.standDist + xịch ngang S.sideOffset)
 	for _, pairNames in ipairs(pairsToClear) do
 		local nFront, nBack = pairNames[1], pairNames[2]
 		local sFront, sBack = sacs[nFront], sacs[nBack]
@@ -1119,10 +1130,11 @@ local function computeBossCombatPlan(myChar, myRoot)
 			local pBack  = (sBack and sBack.pos)   or S.lastKnownSacPos[nBack]  or (sFront and (sFront.pos + defaultDelta))
 
 			local pairKey = nFront .. "_" .. nBack
-			local spotData = resolveSpotOnLine(pairKey, pFront, pBack, myChar, gyaSpawn)
-			S.lastBuildingSpot = spotData.pos
+			local spotData = resolveLineSpot(pairKey, pFront, pBack, myChar, gyaSpawn)
+			S.lastPairSpot = spotData.pos
+			S.lastPairDirOut = spotData.dirOut
 
-			local sideTag = (S.sidePref == 2) and "Mặt sau" or ((S.sidePref == 3) and "Mặt trước" or "Sau nhà")
+			local sideTag = (S.sidePref == 3) and "Trước" or "Sau"
 			local label
 			if sFront and sBack then
 				label = string.format("%s [%s+%s] (%.0f | %.0f)", sideTag, nFront, nBack, sFront.hp, sBack.hp)
@@ -1135,27 +1147,36 @@ local function computeBossCombatPlan(myChar, myRoot)
 				label = label,
 				desiredPos = spotData.pos,
 				aimPos = spotData.aim,
+				dirOut = spotData.dirOut,
+				bossCenter = bossCenter,
 				isHead = false,
 			}
 		end
 	end
 
-	-- 2) Khi 4 cục thịt chết hết -> Đứng nguyên tại mặt sau đó đánh thẳng vào đầu Boss
+	-- 2) Khi 4 cục thịt chết hết -> Đánh đầu Boss (Gyakusatsu) sau cùng
 	if mainGya and mainHum and mainHead then
 		local headPos = mainHead.Position
-		local standPos = S.lastBuildingSpot
+		local dirOut = (S.sidePref == 3) and Vector3.new(-1, 0, 0) or Vector3.new(1, 0, 0)
+		local lookForward = -dirOut
+		local sideDir = Vector3.new(-lookForward.Z, 0, lookForward.X)
 
-		if not standPos then
-			local prefDir = (S.sidePref == 3) and Vector3.new(-1, 0, 0) or Vector3.new(1, 0, 0)
-			local shelter = scanSideForBuildingShelter(headPos, prefDir, myChar, gyaSpawn)
-			standPos = shelter and shelter.pos or findClearOpenSpotOnLine(headPos, prefDir, myChar, gyaSpawn)
-			S.lastBuildingSpot = standPos
+		local standPos
+		if S.stayAtSpotForHead and S.lastPairSpot then
+			standPos = S.lastPairSpot
+		else
+			-- Trượt sang ngang vào đúng trục giữa đầu Boss ở khoảng cách xa S.standDist
+			local headDist = math.max(S.standDist, 85)
+			standPos = findClearSpotAtDistance(headPos, dirOut, sideDir, headDist, S.sideOffset, myChar, gyaSpawn)
+			S.lastPairSpot = standPos
 		end
 
 		return {
 			label = string.format("Đầu Boss Gya (%.0f/%.0f)", mainHum.Health, mainHum.MaxHealth),
 			desiredPos = standPos,
 			aimPos = headPos,
+			dirOut = dirOut,
+			bossCenter = headPos,
 			isHead = true,
 		}
 	end
@@ -1281,9 +1302,14 @@ end
 
 local function resetLifeGearFlags()
 	stopHoldingF()
-	S.maskDoneThisLife = false
 	S.weaponDoneThisLife = false
+	S.maskDoneThisLife = false
 	S.equipAttempts = 0
+	S.maskAttempts = 0
+	S.maskBaselineTaken = false
+	S.preMaskHeadParts = 0
+	S.preMaskBillboardText = ""
+	S.preMaskCharChildren = {}
 	S.inGameSince = nil
 	S.arrivedAtSpotAt = nil
 	S.heavyStunSince = nil
@@ -1294,6 +1320,31 @@ local function resetLifeGearFlags()
 end
 
 player.CharacterAdded:Connect(resetLifeGearFlags)
+
+-- Tính điểm di chuyển tiếp theo: ưu tiên trượt xịch sang ngang ngoài hành lang an toàn thay vì bay chéo đâm vào Boss
+local function getSafeSlideWaypoint(myPos, desiredPos, dirOut, bossCenter)
+	local myDepth = Vector3.new(myPos.X - bossCenter.X, 0, myPos.Z - bossCenter.Z):Dot(dirOut)
+	local goalDepth = Vector3.new(desiredPos.X - bossCenter.X, 0, desiredPos.Z - bossCenter.Z):Dot(dirOut)
+
+	local flatDelta = Vector3.new(desiredPos.X - myPos.X, 0, desiredPos.Z - myPos.Z)
+	local depthDiff = math.abs(goalDepth - myDepth)
+	local lateralVec = flatDelta - dirOut * (flatDelta:Dot(dirOut))
+	local lateralDist = lateralVec.Magnitude
+
+	-- Nếu đang ở gần khu vực boss và cần di chuyển ngang sang cặp kia -> lùi ra độ sâu an toàn trước rồi trượt ngang song song
+	if lateralDist > 25 and myDepth < (goalDepth - 8) and myDepth > -20 then
+		return myPos + dirOut * (goalDepth - myDepth)
+	end
+	if lateralDist > 25 and myDepth > (goalDepth + 8) and depthDiff > 10 then
+		-- Giữ độ sâu ngoài cùng trong lúc trượt ngang sang cặp bên kia, tới đúng hàng ngang rồi mới tiến nhẹ vào
+		return Vector3.new(
+			desiredPos.X + dirOut.X * (myDepth - goalDepth),
+			desiredPos.Y,
+			desiredPos.Z + dirOut.Z * (myDepth - goalDepth)
+		)
+	end
+	return desiredPos
+end
 
 local function stepMainLoop(dt)
 	local now = os.clock()
@@ -1323,7 +1374,7 @@ local function stepMainLoop(dt)
 		S.inGameSince = now
 	end
 
-	-- Bước 2: Rút vũ khí (1) & Đeo mặt nạ (M) ĐÚNG 1 LẦN cho mạng sống hiện tại
+	-- Bước 2: Rút vũ khí (1) -> Đeo mặt nạ (M) (cùng cơ chế xác nhận, xong là khóa)
 	ensureWeaponAndMaskOncePerLife()
 
 	local plan = computeBossCombatPlan(char, myRoot)
@@ -1337,21 +1388,21 @@ local function stepMainLoop(dt)
 		return
 	end
 
-	-- Bước 3: Bay tới mặt sau trên đường thẳng 2 cục thịt -> Đánh đầu Boss -> Auto Hop
+	-- Bước 3: Bay / Trượt xịch sang ngang trên đường thẳng xa -> Giữ lì F -> Auto Hop
 	if plan then
 		S.gyaWasAlive = true
 		S.gyaDiedAt = 0
 
 		local desiredPos = plan.desiredPos
 		local aimPos = plan.aimPos
-		local toGoal = desiredPos - myRoot.Position
-		local dist = toGoal.Magnitude
+		local fullDist = (desiredPos - myRoot.Position).Magnitude
 
 		local tags = (isWeaponEquipped() and " [VK]" or "")
 			.. ((S.maskDoneThisLife or isMaskEquipped()) and " [Mask]" or "")
 			.. (S.isHoldingF and (" [Giữ " .. S.holdKeyStr .. "]") or "")
 
-		if dist > 30 then
+		if fullDist > 32 then
+			-- Đổi sang cặp bên kia hoặc bay từ xa tới -> tạm nhả F & trượt sang ngang an toàn
 			stopHoldingF()
 			S.arrivedAtSpotAt = nil
 			S.noclipActive = true
@@ -1360,26 +1411,30 @@ local function stepMainLoop(dt)
 			myRoot.AssemblyAngularVelocity = Vector3.zero
 			hum.AutoRotate = false
 
-			local step = math.min(dist, S.flySpeed * dt)
-			local nextPos = myRoot.Position + (toGoal.Unit * step)
+			local moveTarget = getSafeSlideWaypoint(myRoot.Position, desiredPos, plan.dirOut, plan.bossCenter)
+			local toMove = moveTarget - myRoot.Position
+			local step = math.min(toMove.Magnitude, S.flySpeed * dt)
+			local nextPos = (toMove.Magnitude > 0.05) and (myRoot.Position + toMove.Unit * step) or desiredPos
 			myRoot.CFrame = CFrame.lookAt(nextPos, Vector3.new(aimPos.X, nextPos.Y, aimPos.Z))
-			statusLbl.Text = string.format("Bay tới %s (%.0fm)%s", plan.label, dist, tags)
-		elseif dist > 2.4 then
-			-- Đẩy nhẹ / sát điểm đứng: kéo về vị trí nhưng KHÔNG nhả F
+			statusLbl.Text = string.format("Xịch/Bay tới %s (%.0fm)%s", plan.label, fullDist, tags)
+		elseif fullDist > 1.8 then
+			-- Xịch sang ngang cự ly ngắn (bấm ◄/► hoặc bị đẩy nhẹ) -> trượt mượt KHÔNG NHẢ F
 			S.noclipActive = true
 			setCharacterNoclip(true)
 			myRoot.AssemblyLinearVelocity = Vector3.zero
 			myRoot.AssemblyAngularVelocity = Vector3.zero
 			hum.AutoRotate = false
 
-			local step = math.min(dist, S.flySpeed * dt)
+			local toGoal = desiredPos - myRoot.Position
+			local step = math.min(fullDist, math.max(S.flySpeed * 0.65, 120) * dt)
 			local nextPos = myRoot.Position + (toGoal.Unit * step)
 			myRoot.CFrame = CFrame.lookAt(nextPos, Vector3.new(aimPos.X, nextPos.Y, aimPos.Z))
-			statusLbl.Text = string.format("Chỉnh vị trí %s%s", plan.label, tags)
+			statusLbl.Text = string.format("Xịch ngang %s%s", plan.label, tags)
 			if S.isHoldingF then
-				maintainHoldF(char, hum)
+				maintainHoldF(hum)
 			end
 		else
+			-- Đã đứng chuẩn trên đường thẳng xa -> giữ lì F (không ngắt khi chồi đất)
 			if not S.arrivedAtSpotAt then
 				S.arrivedAtSpotAt = now
 			end
@@ -1402,7 +1457,7 @@ local function stepMainLoop(dt)
 			end
 
 			statusLbl.Text = string.format("%s%s", plan.label, tags)
-			maintainHoldF(char, hum)
+			maintainHoldF(hum)
 		end
 	else
 		stopHoldingF()
@@ -1528,6 +1583,8 @@ maskToggleBtn.MouseButton1Click:Connect(function()
 	maskToggleBtn.BackgroundColor3 = S.autoMaskEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
 	if S.autoMaskEnabled then
 		S.maskDoneThisLife = false
+		S.maskAttempts = 0
+		S.maskBaselineTaken = false
 	end
 end)
 
@@ -1551,6 +1608,8 @@ maskKeyBox.FocusLost:Connect(function()
 	S.maskKeyStr = KEY_MAP[k] and k or "M"
 	maskKeyBox.Text = S.maskKeyStr
 	S.maskDoneThisLife = false
+	S.maskAttempts = 0
+	S.maskBaselineTaken = false
 end)
 
 holdKeyBox.FocusLost:Connect(function()
@@ -1564,43 +1623,44 @@ end)
 
 pairModeBtn.MouseButton1Click:Connect(function()
 	S.pairMode = (S.pairMode == 1) and 2 or 1
-	S.cachedBuildingSpots = {}
-	S.lastBuildingSpot = nil
+	S.cachedLineSpots = {}
+	S.lastPairSpot = nil
 	pairModeBtn.Text = (S.pairMode == 1) and "Cặp: FL-BL | FR-BR" or "Cặp: FL-FR | BL-BR"
 end)
 
-do
-	local sideOrder = { 2, 3, 1 }
-	local sideTexts = {
-		[1] = "Mặt: Tự động",
-		[2] = "Mặt: Sau (BL/BR)",
-		[3] = "Mặt: Trước (FL/FR)",
-	}
-	local sideColors = {
-		[1] = Color3.fromRGB(30, 110, 230),
-		[2] = Color3.fromRGB(20, 150, 110),
-		[3] = Color3.fromRGB(210, 95, 45),
-	}
-	sidePrefBtn.MouseButton1Click:Connect(function()
-		local nextIdx = 1
-		for i, v in ipairs(sideOrder) do
-			if v == S.sidePref then
-				nextIdx = (i % #sideOrder) + 1
-				break
-			end
-		end
-		S.sidePref = sideOrder[nextIdx]
-		S.cachedBuildingSpots = {}
-		S.lastBuildingSpot = nil
-		sidePrefBtn.Text = sideTexts[S.sidePref]
-		sidePrefBtn.BackgroundColor3 = sideColors[S.sidePref]
-	end)
+sidePrefBtn.MouseButton1Click:Connect(function()
+	S.sidePref = (S.sidePref == 2) and 3 or 2
+	S.cachedLineSpots = {}
+	S.lastPairSpot = nil
+	sidePrefBtn.Text = (S.sidePref == 2) and "Mặt: Sau (BL/BR)" or "Mặt: Trước (FL/FR)"
+	sidePrefBtn.BackgroundColor3 = (S.sidePref == 2) and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(210, 95, 45)
+end)
+
+local function updateStandDist(val)
+	S.standDist = math.clamp(math.floor(val + 0.5), 25, 260)
+	distBox.Text = tostring(S.standDist)
+	S.cachedLineSpots = {}
 end
 
-marginBox.FocusLost:Connect(function()
-	S.wallMargin = math.clamp(tonumber(marginBox.Text) or 7, 2, 40)
-	marginBox.Text = tostring(S.wallMargin)
-	S.cachedBuildingSpots = {}
+distMinusBtn.MouseButton1Click:Connect(function() updateStandDist(S.standDist - 10) end)
+distPlusBtn.MouseButton1Click:Connect(function() updateStandDist(S.standDist + 10) end)
+distBox.FocusLost:Connect(function() updateStandDist(tonumber(distBox.Text) or 95) end)
+
+local function updateSideOffset(val)
+	S.sideOffset = math.clamp(math.floor(val + 0.5), -80, 80)
+	sideBox.Text = tostring(S.sideOffset)
+	S.cachedLineSpots = {}
+end
+
+sideLeftBtn.MouseButton1Click:Connect(function() updateSideOffset(S.sideOffset - 8) end)
+sideRightBtn.MouseButton1Click:Connect(function() updateSideOffset(S.sideOffset + 8) end)
+sideZeroBtn.MouseButton1Click:Connect(function() updateSideOffset(0) end)
+sideBox.FocusLost:Connect(function() updateSideOffset(tonumber(sideBox.Text) or 0) end)
+
+headModeBtn.MouseButton1Click:Connect(function()
+	S.stayAtSpotForHead = not S.stayAtSpotForHead
+	headModeBtn.Text = S.stayAtSpotForHead and "Đầu: Đứng yên" or "Đầu: Thẳng tâm"
+	headModeBtn.BackgroundColor3 = S.stayAtSpotForHead and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(30, 110, 230)
 end)
 
 speedBox.FocusLost:Connect(function()
