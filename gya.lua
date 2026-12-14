@@ -13,9 +13,26 @@ local TeleportService = game:GetService("TeleportService")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
 
+local env = (type(getgenv) == "function" and getgenv()) or _G
+if type(env.__M1NT_GYA_CLEANUP) == "function" then
+	pcall(env.__M1NT_GYA_CLEANUP)
+end
+
 local player = Players.LocalPlayer
 local playerGui = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui", 15)
-local camera = workspace.CurrentCamera
+
+local RENDER_STEP_NAME = "M1NT_GyaCamLock"
+local CONNS = {}
+
+local function bindConn(signal, fn)
+	local c = signal:Connect(fn)
+	table.insert(CONNS, c)
+	return c
+end
+
+local function getCamera()
+	return workspace.CurrentCamera
+end
 
 local oldGui = playerGui:FindFirstChild("StandaloneGyaHunterUI")
 if oldGui then oldGui:Destroy() end
@@ -72,19 +89,19 @@ local function resolveKeyCode(keyStr, fallback)
 end
 
 local S = {
-	-- Bật sẵn toàn bộ tự động + Fix Lag đồ họa nhựa ngay khi chạy
+	-- Bật sẵn toàn bộ tự động + Fix Lag đồ họa nhựa
 	autoGyaEnabled = true,
 	autoHopEnabled = true,
 	autoSelectCCG = true,
 	autoEquipEnabled = true,
-	autoMaskEnabled = true,
+	autoArataEnabled = true,
 	holdFEnabled = true,
 	fixLagEnabled = true,
 	lockCamToTarget = true,
 
-	-- Phím PC chuẩn Ro-Ghoul: 1 = Vũ khí, M = Mặt nạ, F = Giữ lì
+	-- Phím PC chuẩn Ro-Ghoul: 1 = Vũ khí, 0 = Arata, F = Giữ lì
 	weaponKeyStr = "1",
-	maskKeyStr = "M",
+	arataKeyStr = "0",
 	holdKeyStr = "F",
 
 	-- Ưu tiên Hop: 1 = Ping ổn (<=180ms) + Ít người | 2 = Ping thấp trước | 3 = Ít người trước
@@ -93,42 +110,59 @@ local S = {
 	revisitMinutes = 12,
 	historyFileName = "GyaVisitedServers_" .. tostring(game.PlaceId) .. ".json",
 
-	-- Đánh Đầu Boss & Tốc độ bay/tween chuẩn 250
+	-- Đánh Đầu Boss & Tốc độ bay chuẩn 250
 	stayAtSpotForHead = true,
 	lastUsedSpotPos = nil,
 	flySpeed = 250,
 
-	-- Trạng thái giữ lì F (tối ưu khởi động nhanh ngay lần đầu tới Bên 1)
+	-- Trạng thái giữ lì F + Hồi F sau stun
 	isHoldingF = false,
 	isRepressingF = false,
+	activeHeldKeyCode = nil,
+	holdSessionId = 0,
 	fPressTime = 0,
 	arrivedAtSpotAt = nil,
-	nearCombatSpot = false,
+	currentSpotTag = nil,
 	firstCastRetryCount = 0,
 	idleAnimIds = {},
 	knownFAnimId = nil,
 	activeFAnimId = nil,
-	candidateFAnimId = nil,
-	candidateFAnimSince = nil,
+	candidateTimers = {},
 	fAnimSeenThisHold = false,
 	fAnimLostAt = nil,
-	heavyStunSince = nil,
-	wasHeavyStunned = false,
-	heavyStunRecoverAt = 0,
+	stunSince = nil,
+	wasStunned = false,
+	stunRecoverAt = 0,
 	prevWeaponEquipped = false,
 
-	-- Rút vũ khí & Đeo mặt nạ (hoàn tất sớm trong lúc bay)
+	-- Rút vũ khí (1) & Bật Arata (0)
 	weaponDoneThisLife = false,
-	maskDoneThisLife = false,
+	arataDoneThisLife = false,
 	weaponReadyAt = 0,
+	arataReadyAt = 0,
 	lastEquipTry = 0,
-	lastMaskTry = 0,
+	lastArataTry = 0,
 	equipAttempts = 0,
-	maskAttempts = 0,
-	maskBaselineTaken = false,
-	preMaskVisibleParts = 0,
-	preMaskBillboardText = "",
-	preMaskCharChildren = {},
+	arataAttempts = 0,
+	arataBaselineTaken = false,
+	preArataVisibleParts = 0,
+	preArataCharChildren = {},
+
+	-- Dữ liệu khóa camera & đầu Gya trên RenderStepped
+	camLock = {
+		active = false,
+		desiredPos = nil,
+		camLookDir = nil,
+		headPart = nil,
+		lockRootYaw = false,
+	},
+
+	-- Cache quét workspace (chống lag 60Hz)
+	cachedNpcSpawns = nil,
+	cachedGyaSpawn = nil,
+	lastSpawnScanAt = 0,
+	cachedMainGya = nil,
+	lastMainGyaScanAt = 0,
 
 	-- Fix lag đồ họa nhựa
 	fixLagHooked = false,
@@ -139,20 +173,30 @@ local S = {
 	lastTeamTry = 0,
 	teamTryCount = 0,
 
-	-- Thời gian chờ & Hop Server tốc độ cao (Pre-fetch + Lưu file chống lặp SV)
+	-- Hop Server + Watchdog
 	inGameSince = nil,
 	noGyaWaitSeconds = 2.5,
 	postKillDelay = 2.2,
 	gyaWasAlive = false,
 	gyaDiedAt = 0,
 	isHopping = false,
+	hopWatchdogToken = 0,
 	isFetchingServers = false,
 	prefetchedAt = 0,
 	nextHopRetryAt = 0,
 	visitedMap = {},
 	serverQueue = {},
 
+	-- Noclip an toàn (khôi phục đúng CanCollide gốc)
 	noclipActive = false,
+	noclipSavedCollide = {},
+
+	-- Cache UI text tránh redraw thừa
+	lastRadarText = "",
+	lastRadarBg = nil,
+	lastStatusText = "",
+	lastRadarUpdateAt = 0,
+	unloaded = false,
 }
 
 -- =========================================================================
@@ -221,7 +265,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -44, 1, 0)
 titleLbl.Position = UDim2.new(0, 10, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "AUTO GYA FULL (INSTANT F + HOP)"
+titleLbl.Text = "AUTO GYA v2 (ARATA + HEAD LOCK)"
 titleLbl.TextColor3 = Color3.new(1, 1, 1)
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 11
@@ -313,17 +357,17 @@ UI.huntBtn    = makeBtn(8,   99, 96, 26, "Săn Gya: ON",  Color3.fromRGB(20, 150
 UI.autoHopBtn = makeBtn(109, 99, 96, 26, "Auto Hop: ON", Color3.fromRGB(210, 75, 55))
 UI.ccgBtn     = makeBtn(210, 99, 96, 26, "Auto CCG: ON", Color3.fromRGB(30, 110, 230))
 
--- Hàng 2: Rút VK | Auto Mask | Giữ lì F
+-- Hàng 2: Rút VK | Auto Arata | Giữ lì F
 UI.equipToggleBtn = makeBtn(8,   131, 96, 26, "Rút VK: ON",   Color3.fromRGB(20, 150, 110))
-UI.maskToggleBtn  = makeBtn(109, 131, 96, 26, "Mask: ON",     Color3.fromRGB(20, 150, 110))
+UI.arataToggleBtn = makeBtn(109, 131, 96, 26, "Arata: ON",    Color3.fromRGB(20, 150, 110))
 UI.holdFBtn       = makeBtn(210, 131, 96, 26, "Giữ lì F: ON", Color3.fromRGB(20, 150, 110))
 
--- Hàng 3: Phím PC (VK: 1 | Mask: M | Giữ lì: F)
+-- Hàng 3: Phím PC (VK: 1 | Arata: 0 | Giữ lì: F)
 makeMiniLabel(8, 163, 48, 24, "Phím VK:")
 UI.weaponKeyBox = makeBox(58, 163, 38, 24, S.weaponKeyStr)
 
-makeMiniLabel(104, 163, 40, 24, "Mask:")
-UI.maskKeyBox = makeBox(144, 163, 38, 24, S.maskKeyStr)
+makeMiniLabel(104, 163, 40, 24, "Arata:")
+UI.arataKeyBox = makeBox(144, 163, 38, 24, S.arataKeyStr)
 
 makeMiniLabel(190, 163, 52, 24, "Giữ lì:")
 UI.holdKeyBox = makeBox(242, 163, 64, 24, S.holdKeyStr)
@@ -354,8 +398,28 @@ UI.hopNowBtn = makeBtn(8, 285, 298, 30, "Hop Server Tìm Gya Ngay", Color3.fromR
 -- =========================================================================
 local F = {}
 
+function F.setStatus(text)
+	if S.lastStatusText ~= text and UI.statusLbl and UI.statusLbl.Parent then
+		S.lastStatusText = text
+		UI.statusLbl.Text = text
+	end
+end
+
+function F.setRadar(text, bgColor, textColor)
+	if not UI.gyaRadarLbl or not UI.gyaRadarLbl.Parent then return end
+	if S.lastRadarText ~= text then
+		S.lastRadarText = text
+		UI.gyaRadarLbl.Text = text
+	end
+	if S.lastRadarBg ~= bgColor then
+		S.lastRadarBg = bgColor
+		UI.gyaRadarLbl.BackgroundColor3 = bgColor
+		UI.gyaRadarLbl.TextColor3 = textColor
+	end
+end
+
 -- =========================================================================
--- LƯU LỊCH SỬ SERVER ĐÃ GHÉ RA FILE (CHỐNG LẶP 2 SERVER)
+-- LƯU LỊCH SỬ SERVER ĐÃ GHÉ RA FILE (CHỐNG LẶP SV)
 -- =========================================================================
 function F.pruneVisitedMap()
 	local nowSec = os.time()
@@ -379,8 +443,7 @@ function F.saveVisitedServers()
 	F.pruneVisitedMap()
 	if type(writefile) ~= "function" then return end
 	pcall(function()
-		local encoded = HttpService:JSONEncode(S.visitedMap)
-		writefile(S.historyFileName, encoded)
+		writefile(S.historyFileName, HttpService:JSONEncode(S.visitedMap))
 	end)
 end
 
@@ -414,8 +477,16 @@ function F.markServerVisited(jobId)
 end
 
 -- =========================================================================
--- 0) FIX LAG ĐỒ HỌA NHỰA (GIẢM TẢI LÚC ĐÁP XUỐNG CHỐNG TRỄ PHÍM F)
+-- 0) FIX LAG ĐỒ HỌA NHỰA (CACHE NPCSPAWNS + NHƯỜNG CPU LÚC ĐÁP ĐẤT)
 -- =========================================================================
+function F.getNpcSpawnsCached()
+	if S.cachedNpcSpawns and S.cachedNpcSpawns.Parent then
+		return S.cachedNpcSpawns
+	end
+	S.cachedNpcSpawns = workspace:FindFirstChild("NPCSpawns")
+	return S.cachedNpcSpawns
+end
+
 function F.isInsideAnyPlayerChar(inst)
 	local curr = inst
 	while curr and curr ~= workspace do
@@ -428,7 +499,7 @@ function F.isInsideAnyPlayerChar(inst)
 end
 
 function F.isInsideNpcSpawns(inst)
-	local npcSpawns = workspace:FindFirstChild("NPCSpawns")
+	local npcSpawns = F.getNpcSpawnsCached()
 	return npcSpawns ~= nil and inst:IsDescendantOf(npcSpawns)
 end
 
@@ -465,7 +536,7 @@ function F.optimizeObjectPlastic(obj)
 end
 
 function F.applyPlasticFixLag()
-	if not S.fixLagEnabled or S.fixLagRunning then return end
+	if not S.fixLagEnabled or S.fixLagRunning or S.unloaded then return end
 	S.fixLagRunning = true
 
 	task.spawn(function()
@@ -503,7 +574,7 @@ function F.applyPlasticFixLag()
 				terrain.WaterReflectance = 0
 				terrain.WaterTransparency = 0
 			end)
-			if sethiddenproperty then
+			if type(sethiddenproperty) == "function" then
 				pcall(sethiddenproperty, terrain, "Decoration", false)
 			end
 			for _, c in ipairs(terrain:GetChildren()) do
@@ -515,8 +586,7 @@ function F.applyPlasticFixLag()
 
 		local list = workspace:GetDescendants()
 		for i = 1, #list do
-			if not S.fixLagEnabled then break end
-			-- Nhường CPU đúng lúc nhân vật vừa đáp xuống để kích hoạt chiêu F tức thì
+			if not S.fixLagEnabled or S.unloaded then break end
 			if S.arrivedAtSpotAt and (os.clock() - S.arrivedAtSpotAt) < 2.0 then
 				task.wait(0.25)
 			end
@@ -526,10 +596,10 @@ function F.applyPlasticFixLag()
 			end
 		end
 
-		if not S.fixLagHooked then
+		if not S.fixLagHooked and not S.unloaded then
 			S.fixLagHooked = true
-			workspace.DescendantAdded:Connect(function(desc)
-				if S.fixLagEnabled then
+			bindConn(workspace.DescendantAdded, function(desc)
+				if S.fixLagEnabled and not S.unloaded then
 					F.optimizeObjectPlastic(desc)
 				end
 			end)
@@ -546,8 +616,15 @@ function F.getLivePingMs()
 	return (ok and type(val) == "number") and math.floor(val) or 0
 end
 
+function F.isTypingInTextBox()
+	local ok, tb = pcall(function()
+		return UserInputService:GetFocusedTextBox()
+	end)
+	return ok and tb ~= nil
+end
+
 function F.pressPCKey(keyCode)
-	if not keyCode then return false end
+	if not keyCode or F.isTypingInTextBox() then return false end
 	if VirtualInputManager then
 		local ok = pcall(function()
 			VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
@@ -557,11 +634,11 @@ function F.pressPCKey(keyCode)
 		end)
 		if ok then return true end
 	end
-	if keypress then
+	if type(keypress) == "function" then
 		pcall(function()
 			keypress(keyCode.Value)
 			task.delay(0.06, function()
-				if keyrelease then pcall(keyrelease, keyCode.Value) end
+				if type(keyrelease) == "function" then pcall(keyrelease, keyCode.Value) end
 			end)
 		end)
 		return true
@@ -570,14 +647,14 @@ function F.pressPCKey(keyCode)
 end
 
 function F.holdPCKeyDown(keyCode)
-	if not keyCode then return false end
+	if not keyCode or F.isTypingInTextBox() then return false end
 	if VirtualInputManager then
 		local ok = pcall(function()
 			VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
 		end)
 		if ok then return true end
 	end
-	if keypress then
+	if type(keypress) == "function" then
 		pcall(keypress, keyCode.Value)
 		return true
 	end
@@ -591,7 +668,7 @@ function F.releasePCKeyUp(keyCode)
 			VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
 		end)
 	end
-	if keyrelease then
+	if type(keyrelease) == "function" then
 		pcall(keyrelease, keyCode.Value)
 	end
 end
@@ -629,13 +706,13 @@ end
 
 function F.clickUiButton(btn)
 	if not btn or not F.isGuiReallyVisible(btn) then return end
-	if firesignal then
+	if type(firesignal) == "function" then
 		for _, sName in ipairs({ "MouseButton1Down", "MouseButton1Click", "Activated", "TouchTap", "MouseButton1Up" }) do
 			local ok, sig = pcall(function() return btn[sName] end)
 			if ok and sig then pcall(firesignal, sig) end
 		end
 	end
-	if getconnections then
+	if type(getconnections) == "function" then
 		for _, sName in ipairs({ "MouseButton1Click", "Activated", "TouchTap" }) do
 			local ok, sig = pcall(function() return btn[sName] end)
 			if ok and sig then
@@ -670,13 +747,39 @@ function F.clickUiButton(btn)
 	end
 end
 
-function F.hasChosenTeamInRoGhoul()
-	if player:FindFirstChild("PlayerFolder") ~= nil then
-		return true
+function F.findVisibleTeamMenuButton()
+	local ccgBtnObj, playBtnObj = nil, nil
+	for _, obj in ipairs(playerGui:GetDescendants()) do
+		if obj:IsA("GuiButton") and not obj:IsDescendantOf(UI.gui) and F.isGuiReallyVisible(obj) then
+			local hostGui = obj:FindFirstAncestorWhichIsA("ScreenGui")
+			if not hostGui or hostGui.Name ~= "TouchGui" then
+				local txt = F.getButtonTextLower(obj)
+				if string.find(txt, "ccg", 1, true)
+					or string.find(txt, "investigator", 1, true)
+					or string.find(txt, "counter ghoul", 1, true) then
+					ccgBtnObj = obj
+				elseif txt == "play" or string.find(txt, "play", 1, true) or string.find(txt, "spawn", 1, true) then
+					playBtnObj = obj
+				end
+			end
+		end
 	end
+	return ccgBtnObj, playBtnObj
+end
+
+function F.hasChosenTeamInRoGhoul()
+	local cam = getCamera()
 	local char = player.Character
-	if char and char:FindFirstChild("ClientControl") and char:FindFirstChild("HumanoidRootPart") then
-		if not camera or camera.CameraType ~= Enum.CameraType.Scriptable then
+	local hasBody = char ~= nil and char:FindFirstChild("HumanoidRootPart") ~= nil
+	local hasPlayerFolder = player:FindFirstChild("PlayerFolder") ~= nil
+
+	if hasPlayerFolder and hasBody then
+		if not cam or cam.CameraType ~= Enum.CameraType.Scriptable then
+			return true
+		end
+	end
+	if char and char:FindFirstChild("ClientControl") and hasBody then
+		if not cam or cam.CameraType ~= Enum.CameraType.Scriptable then
 			return true
 		end
 	end
@@ -719,33 +822,13 @@ function F.invokeCCGTeamRemoteAsync()
 	end)
 end
 
-function F.findVisibleTeamMenuButton()
-	local ccgBtnObj, playBtnObj = nil, nil
-	for _, obj in ipairs(playerGui:GetDescendants()) do
-		if obj:IsA("GuiButton") and not obj:IsDescendantOf(UI.gui) and F.isGuiReallyVisible(obj) then
-			local hostGui = obj:FindFirstAncestorWhichIsA("ScreenGui")
-			if not hostGui or hostGui.Name ~= "TouchGui" then
-				local txt = F.getButtonTextLower(obj)
-				if string.find(txt, "ccg", 1, true)
-					or string.find(txt, "investigator", 1, true)
-					or string.find(txt, "counter ghoul", 1, true) then
-					ccgBtnObj = obj
-				elseif txt == "play" or string.find(txt, "play", 1, true) or string.find(txt, "spawn", 1, true) then
-					playBtnObj = obj
-				end
-			end
-		end
-	end
-	return ccgBtnObj, playBtnObj
-end
-
 function F.handleAutoSelectCCG()
 	if F.hasChosenTeamInRoGhoul() then
 		return false
 	end
 
 	if not S.autoSelectCCG then
-		UI.statusLbl.Text = "Chưa chọn phe (Bật Auto CCG hoặc tự chọn CCG)."
+		F.setStatus("Chưa chọn phe (Bật Auto CCG hoặc tự chọn CCG).")
 		return true
 	end
 
@@ -759,19 +842,19 @@ function F.handleAutoSelectCCG()
 		local ccgBtnObj, playBtnObj = F.findVisibleTeamMenuButton()
 		if ccgBtnObj then
 			F.clickUiButton(ccgBtnObj)
-			UI.statusLbl.Text = string.format("Auto CCG: Đang vào bên CCG (lần %d)...", S.teamTryCount)
+			F.setStatus(string.format("Auto CCG: Đang vào bên CCG (lần %d)...", S.teamTryCount))
 		elseif playBtnObj then
 			F.clickUiButton(playBtnObj)
-			UI.statusLbl.Text = string.format("Auto CCG: Đang bấm PLAY (lần %d)...", S.teamTryCount)
+			F.setStatus(string.format("Auto CCG: Đang bấm PLAY (lần %d)...", S.teamTryCount))
 		else
-			UI.statusLbl.Text = string.format("Auto CCG: Gửi lệnh chọn CCG (lần %d)...", S.teamTryCount)
+			F.setStatus(string.format("Auto CCG: Gửi lệnh chọn CCG (lần %d)...", S.teamTryCount))
 		end
 	end
 	return true
 end
 
 -- =========================================================================
--- 2) RÚT VŨ KHÍ (1) & ĐEO MASK (M) SỚM TRONG LÚC BAY (KHÔNG ĐỤNG NHỊP F)
+-- 2) RÚT VŨ KHÍ (1) & BẬT ARATA (0) — CHỐNG DOUBLE-TOGGLE TẮT NHẦM
 -- =========================================================================
 function F.hasVisibleParts(container)
 	if not container then return false end
@@ -831,41 +914,42 @@ function F.countNonWeaponVisibleParts(char)
 	return count
 end
 
-function F.getOverheadBillboardText(char)
-	if not char then return "" end
-	local texts = {}
-	for _, d in ipairs(char:GetDescendants()) do
-		if d:IsA("BillboardGui") then
-			for _, lbl in ipairs(d:GetDescendants()) do
-				if lbl:IsA("TextLabel") and lbl.Text ~= "" then
-					table.insert(texts, lbl.Text)
+function F.snapshotPreArataState(char)
+	S.arataBaselineTaken = true
+	S.preArataVisibleParts = F.countNonWeaponVisibleParts(char)
+	S.preArataCharChildren = {}
+	for _, c in ipairs(char:GetChildren()) do
+		S.preArataCharChildren[c] = true
+	end
+end
+
+function F.hasVisibleArataHudBar()
+	for _, guiObj in ipairs(playerGui:GetChildren()) do
+		if guiObj ~= UI.gui and guiObj:IsA("ScreenGui") and guiObj.Enabled then
+			for _, desc in ipairs(guiObj:GetDescendants()) do
+				if desc:IsA("GuiObject") then
+					local low = string.lower(desc.Name)
+					if string.find(low, "arata", 1, true) and F.isGuiReallyVisible(desc) then
+						return true
+					end
 				end
 			end
 		end
 	end
-	return table.concat(texts, "|")
+	return false
 end
 
-function F.snapshotPreMaskState(char)
-	S.maskBaselineTaken = true
-	S.preMaskVisibleParts = F.countNonWeaponVisibleParts(char)
-	S.preMaskBillboardText = F.getOverheadBillboardText(char)
-	S.preMaskCharChildren = {}
-	for _, c in ipairs(char:GetChildren()) do
-		S.preMaskCharChildren[c] = true
-	end
-end
-
-function F.isMaskEquipped()
+function F.isArataEquipped()
 	local char = player.Character
 	if not char then return false end
 
+	-- 1) Kiểm tra BoolValue trạng thái bật Arata (không check StringValue tránh nhầm tên Arata đang sở hữu)
 	for _, container in ipairs({ char, char:FindFirstChild("ServerControl"), char:FindFirstChild("PlayerFolder"), player:FindFirstChild("PlayerFolder") }) do
 		if container then
 			for _, val in ipairs(container:GetChildren()) do
 				if val:IsA("BoolValue") then
 					local low = string.lower(val.Name)
-					if low == "mask" or low == "maskon" or low == "masked" or low == "wearingmask" then
+					if low == "arata" or low == "arataon" or low == "arataequipped" or low == "usingarata" then
 						if val.Value == true then return true end
 					end
 				end
@@ -873,25 +957,28 @@ function F.isMaskEquipped()
 		end
 	end
 
-	for _, name in ipairs({ "Mask", "CustomMask", "MaskModel" }) do
-		local m = char:FindFirstChild(name) or (char:FindFirstChild("Head") and char.Head:FindFirstChild(name))
-		if m and F.hasVisibleParts(m) then
+	-- 2) Kiểm tra Model / Folder / Accessory tên chứa "arata" có part hiển thị trên người
+	for _, c in ipairs(char:GetChildren()) do
+		local low = string.lower(c.Name)
+		if string.find(low, "arata", 1, true) and F.hasVisibleParts(c) then
 			return true
 		end
 	end
 
-	if S.maskBaselineTaken and S.maskAttempts >= 1 and (os.clock() - S.lastMaskTry) >= 0.40 then
-		if F.countNonWeaponVisibleParts(char) > S.preMaskVisibleParts then
-			return true
-		end
-		local nowBillboard = F.getOverheadBillboardText(char)
-		if S.preMaskBillboardText ~= "" and nowBillboard ~= S.preMaskBillboardText then
+	-- 3) Kiểm tra thanh Stamina Arata trên HUD
+	if F.hasVisibleArataHudBar() then
+		return true
+	end
+
+	-- 4) So sánh diff hình học sau khi đã bấm phím Arata
+	if S.arataBaselineTaken and S.arataAttempts >= 1 and (os.clock() - S.lastArataTry) >= 0.40 then
+		if F.countNonWeaponVisibleParts(char) > S.preArataVisibleParts then
 			return true
 		end
 		for _, c in ipairs(char:GetChildren()) do
-			if not S.preMaskCharChildren[c] then
+			if not S.preArataCharChildren[c] then
 				local low = string.lower(c.Name)
-				if (c:IsA("Model") or c:IsA("Accessory") or c:IsA("BasePart"))
+				if (c:IsA("Model") or c:IsA("Folder") or c:IsA("Accessory") or c:IsA("BasePart"))
 					and not string.find(low, "quinque", 1, true)
 					and not string.find(low, "kagune", 1, true)
 					and F.hasVisibleParts(c) then
@@ -904,15 +991,15 @@ function F.isMaskEquipped()
 	return false
 end
 
-function F.ensureWeaponAndMaskOncePerLife()
+function F.ensureWeaponAndArataOncePerLife()
 	local now = os.clock()
 	local char = player.Character
 	if not char or not S.inGameSince then return end
+	if F.isTypingInTextBox() then return end
 
-	-- Rút vũ khí sớm ngay khi ClientControl sẵn sàng (0.65s) để hoàn tất trọn vẹn trên đường bay
 	local aliveTime = now - S.inGameSince
 	local hasClientControl = char:FindFirstChild("ClientControl") ~= nil
-	if aliveTime < 0.65 or (not hasClientControl and aliveTime < 2.0) then
+	if aliveTime < 0.60 or (not hasClientControl and aliveTime < 1.8) then
 		return
 	end
 
@@ -924,7 +1011,7 @@ function F.ensureWeaponAndMaskOncePerLife()
 			return
 		end
 
-		if not S.isHoldingF and (now - S.lastEquipTry) >= 1.25 then
+		if not S.isHoldingF and not S.isRepressingF and (now - S.lastEquipTry) >= 1.15 then
 			if S.equipAttempts >= 5 then
 				S.weaponDoneThisLife = true
 				S.weaponReadyAt = now
@@ -937,37 +1024,39 @@ function F.ensureWeaponAndMaskOncePerLife()
 		return
 	end
 
-	-- Bước B: Đeo mặt nạ (phím M) — chỉ bấm khi KHÔNG đang giữ F và KHÔNG ở sát điểm đáp (tránh nuốt nhịp F đầu)
-	if S.autoMaskEnabled and not S.maskDoneThisLife then
+	-- Bước B: Bật Arata (phím 0) — không bao giờ bấm khi đang giữ F
+	if S.autoArataEnabled and not S.arataDoneThisLife then
 		local waitRef = math.max(S.lastEquipTry, S.weaponReadyAt)
-		if (now - waitRef) < 0.65 then return end
+		if (now - waitRef) < 0.55 then return end
 
-		if F.isMaskEquipped() then
-			S.maskDoneThisLife = true
+		if F.isArataEquipped() then
+			S.arataDoneThisLife = true
+			S.arataReadyAt = now
 			return
 		end
 
-		if S.isHoldingF or S.nearCombatSpot then
+		if S.isHoldingF or S.isRepressingF then
 			return
 		end
 
-		if (now - S.lastMaskTry) >= 1.50 then
-			if S.maskAttempts >= 3 then
-				S.maskDoneThisLife = true
+		if (now - S.lastArataTry) >= 1.35 then
+			if S.arataAttempts >= 3 then
+				S.arataDoneThisLife = true
+				S.arataReadyAt = now
 				return
 			end
-			if S.maskAttempts == 0 then
-				F.snapshotPreMaskState(char)
+			if S.arataAttempts == 0 then
+				F.snapshotPreArataState(char)
 			end
-			S.lastMaskTry = now
-			S.maskAttempts += 1
-			F.pressPCKey(resolveKeyCode(S.maskKeyStr, Enum.KeyCode.M))
+			S.lastArataTry = now
+			S.arataAttempts += 1
+			F.pressPCKey(resolveKeyCode(S.arataKeyStr, Enum.KeyCode.Zero))
 		end
 	end
 end
 
 -- =========================================================================
--- 3) GIỮ LÌ F TỨC THÌ (SỬA TRIỆT ĐỂ DELAY LẦN ĐẦU TỚI BÊN 1)
+-- 3) GIỮ LÌ F + BẮT STUN ĐA TẦNG + HỒI F TỨC THÌ SAU STUN
 -- =========================================================================
 function F.isIgnoredBaseAnim(track, nameLow)
 	if string.find(nameLow, "idle", 1, true)
@@ -1015,63 +1104,131 @@ function F.isLikelyStunAnimName(nameLow)
 		or string.find(nameLow, "ragdoll", 1, true) ~= nil
 		or string.find(nameLow, "knock", 1, true) ~= nil
 		or string.find(nameLow, "flinch", 1, true) ~= nil
+		or string.find(nameLow, "stagger", 1, true) ~= nil
+		or string.find(nameLow, "roar", 1, true) ~= nil
 end
 
-function F.isHeavyStunned(hum)
-	if not hum or hum.Health <= 0 then return true end
-	if hum.PlatformStand or hum.Sit then return true end
+function F.isCharacterStunned(char, hum, playingAnims)
+	if not char or not hum or hum.Health <= 0 then
+		return true
+	end
+	if hum.PlatformStand or hum.Sit then
+		return true
+	end
+
 	local state = hum:GetState()
-	return state == Enum.HumanoidStateType.Ragdoll
+	if state == Enum.HumanoidStateType.Ragdoll
 		or state == Enum.HumanoidStateType.FallingDown
 		or state == Enum.HumanoidStateType.Physics
-		or state == Enum.HumanoidStateType.Dead
+		or state == Enum.HumanoidStateType.Dead then
+		return true
+	end
+
+	-- Kiểm tra Attribute / BoolValue stun thực sự (tránh WalkSpeed==0 khi đang tự gồng chiêu)
+	for _, attrName in ipairs({ "Stun", "Stunned", "Ragdoll", "Knocked", "Knockback", "Flinch" }) do
+		local v = char:GetAttribute(attrName)
+		if v == true or (type(v) == "number" and v > 0) then
+			return true
+		end
+	end
+
+	local sc = char:FindFirstChild("ServerControl")
+	for _, container in ipairs({ char, sc }) do
+		if container then
+			for _, child in ipairs(container:GetChildren()) do
+				if child:IsA("BoolValue") and child.Value == true then
+					local low = string.lower(child.Name)
+					if low == "stun" or low == "stunned" or low == "ragdoll" or low == "knocked" or low == "flinch" then
+						return true
+					end
+				end
+			end
+		end
+	end
+
+	-- Kiểm tra animation stun đang chạy (trừ chính animation chiêu F)
+	if playingAnims then
+		for animId, nameLow in pairs(playingAnims) do
+			if animId ~= S.knownFAnimId and animId ~= S.activeFAnimId and F.isLikelyStunAnimName(nameLow) then
+				return true
+			end
+		end
+	end
+
+	return false
 end
 
 function F.startHoldingF(hum)
-	if S.isHoldingF or S.isRepressingF then return end
+	if S.isHoldingF or S.isRepressingF or S.unloaded then return end
+	if F.isTypingInTextBox() then return end
+
 	if hum then
 		S.idleAnimIds = F.getPlayingAnimIds(hum, false)
 	end
-	if F.holdPCKeyDown(resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F)) then
+	local keyCode = resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F)
+	if F.holdPCKeyDown(keyCode) then
 		S.isHoldingF = true
+		S.activeHeldKeyCode = keyCode
 		S.fPressTime = os.clock()
 		S.activeFAnimId = nil
-		S.candidateFAnimId = nil
-		S.candidateFAnimSince = nil
+		S.candidateTimers = {}
 		S.fAnimSeenThisHold = false
 		S.fAnimLostAt = nil
 	end
 end
 
 function F.stopHoldingF()
+	S.holdSessionId += 1
 	S.isRepressingF = false
 	S.firstCastRetryCount = 0
-	if not S.isHoldingF then return end
-	S.isHoldingF = false
-	S.activeFAnimId = nil
-	S.candidateFAnimId = nil
-	S.candidateFAnimSince = nil
-	S.fAnimSeenThisHold = false
-	S.fAnimLostAt = nil
-	F.releasePCKeyUp(resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F))
+
+	local keyToRelease = S.activeHeldKeyCode or resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F)
+	if S.isHoldingF then
+		S.isHoldingF = false
+		S.activeHeldKeyCode = nil
+		S.activeFAnimId = nil
+		S.candidateTimers = {}
+		S.fAnimSeenThisHold = false
+		S.fAnimLostAt = nil
+		F.releasePCKeyUp(keyToRelease)
+	end
 end
 
 function F.repressHoldF(hum)
-	if S.isRepressingF then return end
+	if S.isRepressingF or S.unloaded then return end
+	S.holdSessionId += 1
+	local token = S.holdSessionId
 	S.isRepressingF = true
+
 	if S.isHoldingF then
+		local keyToRelease = S.activeHeldKeyCode or resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F)
 		S.isHoldingF = false
-		F.releasePCKeyUp(resolveKeyCode(S.holdKeyStr, Enum.KeyCode.F))
+		S.activeHeldKeyCode = nil
+		S.activeFAnimId = nil
+		S.candidateTimers = {}
+		S.fAnimSeenThisHold = false
+		S.fAnimLostAt = nil
+		F.releasePCKeyUp(keyToRelease)
 	end
+
 	task.delay(0.08, function()
+		if S.unloaded or token ~= S.holdSessionId then return end
 		S.isRepressingF = false
-		if S.autoGyaEnabled and S.holdFEnabled and hum and hum.Health > 0 and not F.isHeavyStunned(hum) then
-			F.startHoldingF(hum)
+
+		local char = player.Character
+		local curHum = char and char:FindFirstChildOfClass("Humanoid")
+		if S.autoGyaEnabled
+			and S.holdFEnabled
+			and not S.isHopping
+			and S.arrivedAtSpotAt ~= nil
+			and curHum and curHum == hum and curHum.Health > 0
+			and not F.isCharacterStunned(char, curHum, F.getPlayingAnimIds(curHum, true)) then
+			F.startHoldingF(curHum)
 		end
 	end)
 end
 
-function F.maintainHoldF(hum)
+function F.maintainHoldF(char, hum)
 	local now = os.clock()
 
 	if not S.holdFEnabled then
@@ -1080,19 +1237,24 @@ function F.maintainHoldF(hum)
 	end
 	if S.isRepressingF then return end
 
-	-- Đợi 0.12s sau khi đã tiếp đất (Running) để server xác nhận đứng yên rồi nhấn giữ F ngay
+	-- Đợi 0.12s sau khi đáp xuống để server xác nhận trạng thái đứng yên
 	if not S.isHoldingF and S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 0.12 then
 		return
 	end
 
-	-- Chỉ đợi rút vũ khí tối đa 0.6s nếu chưa kịp gửi phím 1 lần nào (không còn block cứng 1.8s)
+	-- Nhường nhẹ nhịp đầu cho Rút VK (1) & Bật Arata (0) nếu chưa kịp bấm khi spawn sát boss
 	local weaponOut = F.isWeaponEquipped()
-	if not S.isHoldingF and S.autoEquipEnabled and not S.weaponDoneThisLife and not weaponOut and S.equipAttempts == 0 then
-		if S.arrivedAtSpotAt and (now - S.arrivedAtSpotAt) < 0.60 then
+	if not S.isHoldingF and S.arrivedAtSpotAt then
+		local landedFor = now - S.arrivedAtSpotAt
+		if S.autoEquipEnabled and not S.weaponDoneThisLife and not weaponOut and S.equipAttempts == 0 and landedFor < 0.60 then
+			return
+		end
+		if S.autoArataEnabled and not S.arataDoneThisLife and not F.isArataEquipped() and S.arataAttempts == 0 and landedFor < 0.85 then
 			return
 		end
 	end
 
+	-- Nếu vũ khí vừa rút xong trong lúc đang giữ F -> nhấp giữ lại ngay
 	if weaponOut and not S.prevWeaponEquipped and S.isHoldingF then
 		S.prevWeaponEquipped = true
 		F.repressHoldF(hum)
@@ -1100,12 +1262,15 @@ function F.maintainHoldF(hum)
 	end
 	S.prevWeaponEquipped = weaponOut
 
-	-- Stun nặng / ngã >= 0.30s -> chờ đứng dậy rồi giữ lì lại F
-	if F.isHeavyStunned(hum) then
-		if not S.heavyStunSince then
-			S.heavyStunSince = now
-		elseif (now - S.heavyStunSince) >= 0.30 then
-			S.wasHeavyStunned = true
+	local playing = F.getPlayingAnimIds(hum, true)
+
+	-- Kiểm tra STUN (Ragdoll / State / Flag / Stun Anim) -> nhả ngay, chờ hết stun rồi giữ lì lại
+	if F.isCharacterStunned(char, hum, playing) then
+		if not S.stunSince then
+			S.stunSince = now
+		elseif (now - S.stunSince) >= 0.08 then
+			S.wasStunned = true
+			S.stunRecoverAt = 0
 			if S.isHoldingF then
 				F.stopHoldingF()
 			end
@@ -1113,18 +1278,19 @@ function F.maintainHoldF(hum)
 		return
 	end
 
-	S.heavyStunSince = nil
+	S.stunSince = nil
 
-	if S.wasHeavyStunned then
-		if S.heavyStunRecoverAt == 0 then
-			S.heavyStunRecoverAt = now + 0.18
+	if S.wasStunned then
+		if S.stunRecoverAt == 0 then
+			S.stunRecoverAt = now + 0.14
 			return
 		end
-		if now < S.heavyStunRecoverAt then
+		if now < S.stunRecoverAt then
 			return
 		end
-		S.wasHeavyStunned = false
-		S.heavyStunRecoverAt = 0
+		S.wasStunned = false
+		S.stunRecoverAt = 0
+		S.firstCastRetryCount = 0
 		F.startHoldingF(hum)
 		return
 	end
@@ -1134,8 +1300,7 @@ function F.maintainHoldF(hum)
 		return
 	end
 
-	-- Chỉ quét các animation kỹ năng (loại bỏ Idle/Walk/Run/Fall mặc định)
-	local playing = F.getPlayingAnimIds(hum, true)
+	-- Quét animation chiêu F (sửa lỗi pairs() nhảy lung tung bằng bảng candidateTimers)
 	local fIsAnimating = false
 
 	if S.knownFAnimId and playing[S.knownFAnimId] then
@@ -1148,19 +1313,26 @@ function F.maintainHoldF(hum)
 		S.fAnimSeenThisHold = true
 		S.firstCastRetryCount = 0
 	else
+		-- Dọn các anim đã dừng khỏi bảng candidateTimers
+		for animId in pairs(S.candidateTimers) do
+			if not playing[animId] then
+				S.candidateTimers[animId] = nil
+			end
+		end
+
 		for animId, nameLow in pairs(playing) do
 			if not S.idleAnimIds[animId] and not F.isLikelyStunAnimName(nameLow) then
-				if S.candidateFAnimId ~= animId then
-					S.candidateFAnimId = animId
-					S.candidateFAnimSince = now
-				elseif (now - S.candidateFAnimSince) >= 0.18 then
+				local started = S.candidateTimers[animId]
+				if not started then
+					S.candidateTimers[animId] = now
+				elseif (now - started) >= 0.16 then
 					S.activeFAnimId = animId
 					S.knownFAnimId = animId
 					S.fAnimSeenThisHold = true
 					S.firstCastRetryCount = 0
 					fIsAnimating = true
+					break
 				end
-				break
 			end
 		end
 	end
@@ -1170,21 +1342,20 @@ function F.maintainHoldF(hum)
 		return
 	end
 
-	-- Trường hợp 1: Chiêu F đã chạy trước đó nhưng bị chiêu phun từ mồm ngắt hẳn >= 0.85s -> giữ lại
+	-- Trường hợp 1: Chiêu F đang chạy nhưng bị phun từ mồm / CC mềm ngắt hẳn >= 0.45s -> hồi F ngay
 	if S.fAnimSeenThisHold then
 		if not S.fAnimLostAt then
 			S.fAnimLostAt = now
-		elseif (now - S.fAnimLostAt) >= 0.85 then
+		elseif (now - S.fAnimLostAt) >= 0.45 then
 			F.repressHoldF(hum)
 		end
 		return
 	end
 
-	-- Trường hợp 2 (FIX LỖI LẦN ĐẦU): Nếu nhịp bấm F đầu tiên bị nuốt (kể cả khi chưa biết knownFAnimId)
-	-- -> Tự nhả và bấm giữ lại nhanh theo ping server thay vì đứng chờ mãi
-	local firstCastTimeout = math.clamp(0.65 + (F.getLivePingMs() / 1000), 0.72, 1.30)
+	-- Trường hợp 2: Nhịp nhấn F đầu bị nuốt -> tự nhả & giữ lại theo ping
+	local firstCastTimeout = math.clamp(0.60 + (F.getLivePingMs() / 1000), 0.68, 1.25)
 	if (now - S.fPressTime) >= firstCastTimeout then
-		if S.knownFAnimId or S.firstCastRetryCount < 4 then
+		if S.knownFAnimId or S.firstCastRetryCount < 5 then
 			S.firstCastRetryCount += 1
 			F.repressHoldF(hum)
 		end
@@ -1192,7 +1363,7 @@ function F.maintainHoldF(hum)
 end
 
 -- =========================================================================
--- 4) QUÉT GYA & ĐIỀU PHỐI 2 TỌA ĐỘ CHUẨN (BEN_1 -> BEN_2 -> ĐẦU BOSS)
+-- 4) QUÉT GYA (CÓ CACHE CHỐNG LAG 60HZ) & ĐIỀU PHỐI BEN_1 -> BEN_2 -> ĐẦU BOSS
 -- =========================================================================
 function F.getTargetPart(model)
 	if not model then return nil end
@@ -1217,13 +1388,28 @@ function F.getLiveHumanoid(model)
 end
 
 function F.findGyakusatsuContainer()
-	local npcSpawns = workspace:FindFirstChild("NPCSpawns")
+	if S.cachedGyaSpawn and S.cachedGyaSpawn.Parent then
+		return S.cachedGyaSpawn
+	end
+
+	local npcSpawns = F.getNpcSpawnsCached()
 	if npcSpawns then
 		local direct = npcSpawns:FindFirstChild("GyakusatsuSpawn")
-		if direct then return direct end
+		if direct then
+			S.cachedGyaSpawn = direct
+			return direct
+		end
 	end
+
+	local now = os.clock()
+	if (now - S.lastSpawnScanAt) < 1.5 then
+		return nil
+	end
+	S.lastSpawnScanAt = now
+
 	for _, obj in ipairs(workspace:GetDescendants()) do
 		if obj.Name == "GyakusatsuSpawn" then
+			S.cachedGyaSpawn = obj
 			return obj
 		end
 	end
@@ -1242,6 +1428,18 @@ function F.getAliveSac(gyaSpawn, sacName)
 end
 
 function F.getAliveMainGya(gyaSpawn)
+	if S.cachedMainGya and S.cachedMainGya.Parent then
+		local low = string.lower(S.cachedMainGya.Name)
+		if not string.find(low, "corpse", 1, true) then
+			local hum = F.getLiveHumanoid(S.cachedMainGya)
+			local head = S.cachedMainGya:FindFirstChild("Head") or F.getTargetPart(S.cachedMainGya)
+			if hum and head then
+				return S.cachedMainGya, hum, head
+			end
+		end
+		S.cachedMainGya = nil
+	end
+
 	if gyaSpawn then
 		for _, child in ipairs(gyaSpawn:GetChildren()) do
 			if child:IsA("Model") then
@@ -1250,25 +1448,38 @@ function F.getAliveMainGya(gyaSpawn)
 					local hum = F.getLiveHumanoid(child)
 					local head = child:FindFirstChild("Head") or F.getTargetPart(child)
 					if hum and head then
+						S.cachedMainGya = child
 						return child, hum, head
 					end
 				end
 			end
 		end
 	end
+
+	-- Giới hạn quét toàn map tối đa 1.5s/lần (vá triệt để lỗi lag 60Hz khi SV không có Gya)
+	local now = os.clock()
+	if (now - S.lastMainGyaScanAt) < 1.5 then
+		return nil, nil, nil
+	end
+	S.lastMainGyaScanAt = now
+
 	for _, inst in ipairs(workspace:GetDescendants()) do
-		if inst:IsA("Model") and string.find(string.lower(inst.Name), "gyakusatsu", 1, true) and not string.find(string.lower(inst.Name), "corpse", 1, true) then
-			local hum = F.getLiveHumanoid(inst)
-			local head = inst:FindFirstChild("Head") or F.getTargetPart(inst)
-			if hum and head then
-				return inst, hum, head
+		if inst:IsA("Model") then
+			local low = string.lower(inst.Name)
+			if string.find(low, "gyakusatsu", 1, true) and not string.find(low, "corpse", 1, true) then
+				local hum = F.getLiveHumanoid(inst)
+				local head = inst:FindFirstChild("Head") or F.getTargetPart(inst)
+				if hum and head then
+					S.cachedMainGya = inst
+					return inst, hum, head
+				end
 			end
 		end
 	end
 	return nil, nil, nil
 end
 
-function F.computeCombatPlan()
+function F.computeCombatPlan(myPos)
 	local gyaSpawn = F.findGyakusatsuContainer()
 
 	local fr = F.getAliveSac(gyaSpawn, "FR")
@@ -1284,16 +1495,26 @@ function F.computeCombatPlan()
 	if bl then table.insert(aliveList, "BL") end
 	if mainGya then table.insert(aliveList, "Đầu") end
 
-	local pingStr = string.format("%dms|%d/%d", F.getLivePingMs(), #Players:GetPlayers(), Players.MaxPlayers)
+	local now = os.clock()
+	if (now - S.lastRadarUpdateAt) >= 0.15 or (#aliveList > 0) ~= (S.lastRadarBg == Color3.fromRGB(215, 248, 232)) then
+		S.lastRadarUpdateAt = now
+		local pingStr = string.format("%dms|%d/%d", F.getLivePingMs(), #Players:GetPlayers(), Players.MaxPlayers)
+		if #aliveList > 0 then
+			F.setRadar(
+				string.format("Gya [%s]: CÓ (%s)", pingStr, table.concat(aliveList, ",")),
+				Color3.fromRGB(215, 248, 232),
+				Color3.fromRGB(15, 115, 75)
+			)
+		else
+			F.setRadar(
+				string.format("Gya [%s]: KHÔNG CÓ", pingStr),
+				Color3.fromRGB(245, 228, 228),
+				Color3.fromRGB(175, 45, 45)
+			)
+		end
+	end
 
-	if #aliveList > 0 then
-		UI.gyaRadarLbl.Text = string.format("Gya [%s]: CÓ (%s)", pingStr, table.concat(aliveList, ","))
-		UI.gyaRadarLbl.BackgroundColor3 = Color3.fromRGB(215, 248, 232)
-		UI.gyaRadarLbl.TextColor3 = Color3.fromRGB(15, 115, 75)
-	else
-		UI.gyaRadarLbl.Text = string.format("Gya [%s]: KHÔNG CÓ", pingStr)
-		UI.gyaRadarLbl.BackgroundColor3 = Color3.fromRGB(245, 228, 228)
-		UI.gyaRadarLbl.TextColor3 = Color3.fromRGB(175, 45, 45)
+	if #aliveList == 0 then
 		return nil
 	end
 
@@ -1305,11 +1526,12 @@ function F.computeCombatPlan()
 			or string.format("Bên 1 [%s] (%.0f/%.0f)", (fr or br).name, (fr or br).hp, (fr or br).maxHp)
 
 		return {
+			spotTag = "BEN_1",
 			label = label,
 			desiredPos = SPOTS.BEN_1.Pos,
 			lookDir = SPOTS.BEN_1.Look,
 			camLookDir = SPOTS.BEN_1.CamLook,
-			aimPoint = nil,
+			headPart = nil,
 		}
 	end
 
@@ -1321,27 +1543,43 @@ function F.computeCombatPlan()
 			or string.format("Bên 2 [%s] (%.0f/%.0f)", (fl or bl).name, (fl or bl).hp, (fl or bl).maxHp)
 
 		return {
+			spotTag = "BEN_2",
 			label = label,
 			desiredPos = SPOTS.BEN_2.Pos,
 			lookDir = SPOTS.BEN_2.Look,
 			camLookDir = SPOTS.BEN_2.CamLook,
-			aimPoint = nil,
+			headPart = nil,
 		}
 	end
 
-	-- 3) Đánh Đầu Boss sau cùng
+	-- 3) Đánh Đầu Boss sau cùng (truyền trực tiếp mainHead để RenderStepped khóa sống)
 	if mainGya and mainHum and mainHead then
+		local standPos
+		if S.stayAtSpotForHead then
+			if S.lastUsedSpotPos then
+				standPos = S.lastUsedSpotPos
+			elseif myPos then
+				local d1 = (SPOTS.BEN_1.Pos - myPos).Magnitude
+				local d2 = (SPOTS.BEN_2.Pos - myPos).Magnitude
+				standPos = (d1 <= d2) and SPOTS.BEN_1.Pos or SPOTS.BEN_2.Pos
+			else
+				standPos = SPOTS.BEN_2.Pos
+			end
+		else
+			standPos = SPOTS.CENTER_HEAD.Pos
+		end
+
 		local headPos = mainHead.Position
-		local standPos = S.stayAtSpotForHead and (S.lastUsedSpotPos or SPOTS.BEN_2.Pos) or SPOTS.CENTER_HEAD.Pos
 		local toHead = Vector3.new(headPos.X - standPos.X, 0, headPos.Z - standPos.Z)
 		local flatDir = (toHead.Magnitude > 0.1) and toHead.Unit or Vector3.new(-1, 0, 0)
 
 		return {
+			spotTag = "HEAD",
 			label = string.format("Đầu Boss Gya (%.0f/%.0f)", mainHum.Health, mainHum.MaxHealth),
 			desiredPos = standPos,
 			lookDir = flatDir,
 			camLookDir = flatDir,
-			aimPoint = headPos,
+			headPart = mainHead,
 		}
 	end
 
@@ -1349,12 +1587,12 @@ function F.computeCombatPlan()
 end
 
 -- =========================================================================
--- 5) SMART HOP SERVER (NHỚ SV 12P + ƯU TIÊN PING ỔN / ÍT NGƯỜI + QUAY VÒNG ĐỀU)
+-- 5) SMART HOP SERVER (NHỚ SV + WATCHDOG CHỐNG TREO TELEPORT)
 -- =========================================================================
 function F.httpGetJson(url)
 	local reqFunc = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
 	local body = nil
-	if reqFunc then
+	if type(reqFunc) == "function" then
 		local ok, res = pcall(function() return reqFunc({ Url = url, Method = "GET" }) end)
 		if ok and res and (res.StatusCode == 200 or res.Success) and res.Body then
 			body = res.Body
@@ -1415,7 +1653,7 @@ end
 
 function F.prefetchServersAsync(forceRefresh)
 	local now = os.clock()
-	if S.isFetchingServers then return end
+	if S.isFetchingServers or S.unloaded then return end
 	if not forceRefresh and #S.serverQueue > 0 and (now - S.prefetchedAt) < 25 then
 		return
 	end
@@ -1428,7 +1666,8 @@ function F.prefetchServersAsync(forceRefresh)
 		local unvisitedCount = 0
 		local cursor = ""
 
-		for page = 1, 4 do
+		for _ = 1, 4 do
+			if S.unloaded then break end
 			local url = string.format(
 				"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true",
 				game.PlaceId
@@ -1481,11 +1720,13 @@ function F.prefetchServersAsync(forceRefresh)
 end
 
 function F.tryTeleportNext()
+	if S.unloaded then return end
+
 	local nextSv = table.remove(S.serverQueue, 1)
 	if not nextSv then
 		S.isHopping = false
 		S.nextHopRetryAt = os.clock() + 2.0
-		UI.statusLbl.Text = "Hết DS server, quét lại sau 2s..."
+		F.setStatus("Hết DS server, quét lại sau 2s...")
 		return
 	end
 
@@ -1494,32 +1735,55 @@ function F.tryTeleportNext()
 
 	local pLabel = (nextSv.ping < 999) and (tostring(nextSv.ping) .. "ms") or "?ms"
 	if prevVisited == 0 then
-		UI.statusLbl.Text = string.format("Vào SV mới: %s | %d/%d người...", pLabel, nextSv.playing, nextSv.maxPlayers)
+		F.setStatus(string.format("Vào SV mới: %s | %d/%d người...", pLabel, nextSv.playing, nextSv.maxPlayers))
 	else
 		local minsAgo = math.max(1, math.floor((os.time() - prevVisited) / 60))
-		UI.statusLbl.Text = string.format("Quay vòng SV (%dp trước): %s | %d/%d...", minsAgo, pLabel, nextSv.playing, nextSv.maxPlayers)
+		F.setStatus(string.format("Quay vòng SV (%dp trước): %s | %d/%d...", minsAgo, pLabel, nextSv.playing, nextSv.maxPlayers))
 	end
+
+	S.hopWatchdogToken += 1
+	local watchToken = S.hopWatchdogToken
 
 	local ok = pcall(function()
 		TeleportService:TeleportToPlaceInstance(game.PlaceId, nextSv.id, player)
 	end)
 	if not ok then
-		task.delay(0.30, F.tryTeleportNext)
+		task.delay(0.30, function()
+			if not S.unloaded and S.isHopping and watchToken == S.hopWatchdogToken then
+				F.tryTeleportNext()
+			end
+		end)
+		return
 	end
+
+	-- Watchdog 8s: tránh treo im mãi nếu Roblox drop teleport mà không bắn TeleportInitFailed
+	task.delay(8.0, function()
+		if not S.unloaded and S.isHopping and watchToken == S.hopWatchdogToken then
+			F.setStatus("Teleport quá hạn 8s, chuyển SV kế tiếp...")
+			F.tryTeleportNext()
+		end
+	end)
 end
 
-TeleportService.TeleportInitFailed:Connect(function(plr)
-	if plr ~= player or not S.isHopping then return end
-	UI.statusLbl.Text = "SV đầy/lỗi, đổi nhanh SV kế tiếp..."
-	task.delay(0.30, F.tryTeleportNext)
+bindConn(TeleportService.TeleportInitFailed, function(plr)
+	if S.unloaded or plr ~= player or not S.isHopping then return end
+	S.hopWatchdogToken += 1
+	local token = S.hopWatchdogToken
+	F.setStatus("SV đầy/lỗi, đổi nhanh SV kế tiếp...")
+	task.delay(0.30, function()
+		if not S.unloaded and S.isHopping and token == S.hopWatchdogToken then
+			F.tryTeleportNext()
+		end
+	end)
 end)
 
 function F.startServerHop(isManual)
 	local now = os.clock()
-	if S.isHopping then return end
+	if S.isHopping or S.unloaded then return end
 	if not isManual and now < S.nextHopRetryAt then return end
 
 	S.isHopping = true
+	S.camLock.active = false
 	F.stopHoldingF()
 
 	if #S.serverQueue > 0 and (now - S.prefetchedAt) < 35 then
@@ -1528,21 +1792,23 @@ function F.startServerHop(isManual)
 		return
 	end
 
-	UI.statusLbl.Text = "Đang quét danh sách server..."
+	F.setStatus("Đang quét danh sách server...")
 	task.spawn(function()
 		if not S.isFetchingServers then
 			F.prefetchServersAsync(true)
 		end
 
 		local waitStart = os.clock()
-		while S.isFetchingServers and (os.clock() - waitStart) < 5.0 do
+		while S.isFetchingServers and not S.unloaded and (os.clock() - waitStart) < 5.0 do
 			task.wait(0.05)
 		end
+
+		if S.unloaded then return end
 
 		if #S.serverQueue == 0 then
 			S.isHopping = false
 			S.nextHopRetryAt = os.clock() + 2.5
-			UI.statusLbl.Text = "API rate-limit / chưa thấy SV, thử lại sau 2.5s..."
+			F.setStatus("API rate-limit / chưa thấy SV, thử lại sau 2.5s...")
 			return
 		end
 
@@ -1552,43 +1818,115 @@ function F.startServerHop(isManual)
 end
 
 -- =========================================================================
--- 6) VÒNG LẶP CHÍNH & RESET KHI CHẾT / HỒI SINH
+-- 6) NOCLIP AN TOÀN, KHÓA CAMERA RENDERSTEPPED & VÒNG LẶP CHÍNH
 -- =========================================================================
 function F.setCharacterNoclip(enable)
 	local char = player.Character
-	if not char then return end
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") then
-			part.CanCollide = not enable
+	if enable then
+		if not char then return end
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				if S.noclipSavedCollide[part] == nil then
+					S.noclipSavedCollide[part] = part.CanCollide
+				end
+				part.CanCollide = false
+			end
 		end
+	else
+		for part, origCollide in pairs(S.noclipSavedCollide) do
+			if part and part.Parent then
+				pcall(function() part.CanCollide = origCollide end)
+			end
+		end
+		S.noclipSavedCollide = {}
 	end
+end
+
+function F.restoreAutoRotate()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.AutoRotate = true
+	end
+end
+
+function F.clearCamLock()
+	S.camLock.active = false
+	S.camLock.desiredPos = nil
+	S.camLock.camLookDir = nil
+	S.camLock.headPart = nil
+	S.camLock.lockRootYaw = false
 end
 
 function F.resetLifeGearFlags()
 	F.stopHoldingF()
+	F.clearCamLock()
+	if S.noclipActive then
+		S.noclipActive = false
+		F.setCharacterNoclip(false)
+	end
 	S.weaponDoneThisLife = false
-	S.maskDoneThisLife = false
+	S.arataDoneThisLife = false
 	S.weaponReadyAt = 0
+	S.arataReadyAt = 0
 	S.lastEquipTry = 0
-	S.lastMaskTry = 0
+	S.lastArataTry = 0
 	S.equipAttempts = 0
-	S.maskAttempts = 0
-	S.maskBaselineTaken = false
-	S.preMaskVisibleParts = 0
-	S.preMaskBillboardText = ""
-	S.preMaskCharChildren = {}
+	S.arataAttempts = 0
+	S.arataBaselineTaken = false
+	S.preArataVisibleParts = 0
+	S.preArataCharChildren = {}
 	S.inGameSince = nil
 	S.arrivedAtSpotAt = nil
-	S.nearCombatSpot = false
+	S.currentSpotTag = nil
 	S.firstCastRetryCount = 0
-	S.heavyStunSince = nil
-	S.wasHeavyStunned = false
-	S.heavyStunRecoverAt = 0
+	S.stunSince = nil
+	S.wasStunned = false
+	S.stunRecoverAt = 0
 	S.prevWeaponEquipped = false
-	S.noclipActive = false
 end
 
-player.CharacterAdded:Connect(F.resetLifeGearFlags)
+bindConn(player.CharacterAdded, F.resetLifeGearFlags)
+
+-- KHÓA CAMERA & ĐẦU GYA MƯỢT TRÊN RENDERSTEPPED (ƯU TIÊN SAU CAMERA CONTROLLER)
+RunService:BindToRenderStep(RENDER_STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function()
+	if S.unloaded or not S.autoGyaEnabled or not S.lockCamToTarget or not S.camLock.active then
+		return
+	end
+
+	local cam = getCamera()
+	if not cam then return end
+
+	local char = player.Character
+	local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not myRoot or not hum or hum.Health <= 0 then
+		return
+	end
+
+	local anchorPos = S.camLock.desiredPos or myRoot.Position
+	local headPart = S.camLock.headPart
+
+	if headPart and headPart.Parent then
+		-- Đọc vị trí đầu Boss trực tiếp ở RenderStepped để bám tuyệt đối không trễ khung hình
+		local headPos = headPart.Position
+		local toHeadFlat = Vector3.new(headPos.X - anchorPos.X, 0, headPos.Z - anchorPos.Z)
+		local camDir = (toHeadFlat.Magnitude > 0.1) and toHeadFlat.Unit or Vector3.new(-1, 0, 0)
+
+		local camPos = anchorPos - camDir * 14 + Vector3.new(0, 5.5, 0)
+		local focusPos = Vector3.new(headPos.X, headPos.Y + 1.5, headPos.Z)
+		cam.CFrame = CFrame.lookAt(camPos, focusPos)
+
+		if S.camLock.lockRootYaw then
+			myRoot.CFrame = CFrame.lookAt(anchorPos, anchorPos + camDir)
+		end
+	else
+		local camDir = S.camLock.camLookDir or Vector3.new(-1, 0, 0)
+		local camPos = anchorPos - camDir * 14 + Vector3.new(0, 5.5, 0)
+		local focusPos = anchorPos + camDir * 120 + Vector3.new(0, 1.5, 0)
+		cam.CFrame = CFrame.lookAt(camPos, focusPos)
+	end
+end)
 
 function F.stepMainLoop(dt)
 	local now = os.clock()
@@ -1596,7 +1934,7 @@ function F.stepMainLoop(dt)
 	-- Bước 1: Tự chọn phe CCG
 	if F.handleAutoSelectCCG() then
 		S.inGameSince = nil
-		S.nearCombatSpot = false
+		F.clearCamLock()
 		F.stopHoldingF()
 		return
 	end
@@ -1606,11 +1944,11 @@ function F.stepMainLoop(dt)
 	local myRoot = char and char:FindFirstChild("HumanoidRootPart")
 
 	if not char or not hum or not myRoot or hum.Health <= 0 then
-		if S.maskDoneThisLife or S.weaponDoneThisLife or S.isHoldingF then
+		if S.arataDoneThisLife or S.weaponDoneThisLife or S.isHoldingF or S.camLock.active then
 			F.resetLifeGearFlags()
 		end
 		if S.autoGyaEnabled then
-			UI.statusLbl.Text = "Đang chờ nhân vật hồi sinh..."
+			F.setStatus("Đang chờ nhân vật hồi sinh...")
 		end
 		return
 	end
@@ -1622,28 +1960,23 @@ function F.stepMainLoop(dt)
 		end
 	end
 
-	local plan = F.computeCombatPlan()
+	local plan = F.computeCombatPlan(myRoot.Position)
 
-	-- Xác định xem có đang sát điểm đánh không (dùng để khóa bấm M tránh nuốt phím F lúc hạ cánh)
-	if plan then
-		S.nearCombatSpot = (plan.desiredPos - myRoot.Position).Magnitude <= 45
-	else
-		S.nearCombatSpot = false
-	end
-
-	-- Bước 2: Rút vũ khí (1) -> Đeo mặt nạ (M) sớm trong lúc bay
-	F.ensureWeaponAndMaskOncePerLife()
+	-- Bước 2: Rút vũ khí (1) -> Bật Arata (0)
+	F.ensureWeaponAndArataOncePerLife()
 
 	if not S.autoGyaEnabled then
+		F.clearCamLock()
 		F.stopHoldingF()
 		if S.noclipActive then
 			S.noclipActive = false
 			F.setCharacterNoclip(false)
 		end
+		F.restoreAutoRotate()
 		return
 	end
 
-	-- Bước 3: Bay tốc độ 250 tới BEN_1 -> BEN_2 -> Đầu Boss & giữ lì F tức thì
+	-- Bước 3: Bay tốc độ 250 tới BEN_1 -> BEN_2 -> Đầu Boss & giữ lì F
 	if plan then
 		S.gyaWasAlive = true
 		S.gyaDiedAt = 0
@@ -1653,13 +1986,17 @@ function F.stepMainLoop(dt)
 		local toGoal = desiredPos - myRoot.Position
 		local dist = toGoal.Magnitude
 
+		local stunTag = (S.wasStunned or S.stunSince ~= nil) and " [Hồi Stun]" or ""
 		local tags = (F.isWeaponEquipped() and " [VK]" or "")
-			.. ((S.maskDoneThisLife or F.isMaskEquipped()) and " [Mask]" or "")
+			.. ((S.arataDoneThisLife or F.isArataEquipped()) and " [Arata]" or "")
 			.. (S.isHoldingF and (" [Giữ " .. S.holdKeyStr .. "]") or "")
+			.. stunTag
 
 		if dist > 20 then
+			F.clearCamLock()
 			F.stopHoldingF()
 			S.arrivedAtSpotAt = nil
+			S.currentSpotTag = nil
 			S.noclipActive = true
 			F.setCharacterNoclip(true)
 			myRoot.AssemblyLinearVelocity = Vector3.zero
@@ -1669,8 +2006,9 @@ function F.stepMainLoop(dt)
 			local step = math.min(dist, S.flySpeed * dt)
 			local nextPos = myRoot.Position + (toGoal.Unit * step)
 			myRoot.CFrame = CFrame.lookAt(nextPos, nextPos + lookDir)
-			UI.statusLbl.Text = string.format("Bay tới %s (%.0fm)%s", plan.label, dist, tags)
+			F.setStatus(string.format("Bay tới %s (%.0fm)%s", plan.label, dist, tags))
 		elseif dist > 5.5 then
+			F.clearCamLock()
 			S.noclipActive = true
 			F.setCharacterNoclip(true)
 			myRoot.AssemblyLinearVelocity = Vector3.zero
@@ -1680,20 +2018,22 @@ function F.stepMainLoop(dt)
 			local step = math.min(dist, S.flySpeed * dt)
 			local nextPos = myRoot.Position + (toGoal.Unit * step)
 			myRoot.CFrame = CFrame.lookAt(nextPos, nextPos + lookDir)
-			UI.statusLbl.Text = string.format("Vào vị trí %s%s", plan.label, tags)
+			F.setStatus(string.format("Vào vị trí %s%s", plan.label, tags))
 			if S.isHoldingF then
-				F.maintainHoldF(hum)
+				F.maintainHoldF(char, hum)
 			end
 		else
-			-- Đáp gọn xuống tọa độ chuẩn & ép thoát trạng thái Freefall để game nhận F tức thì
-			if not S.arrivedAtSpotAt then
+			-- Đáp gọn xuống tọa độ chuẩn & đẩy mục tiêu cho RenderStepped khóa
+			if not S.arrivedAtSpotAt or S.currentSpotTag ~= plan.spotTag then
 				S.arrivedAtSpotAt = now
+				S.currentSpotTag = plan.spotTag
 				S.firstCastRetryCount = 0
 			end
 			if S.noclipActive then
 				S.noclipActive = false
 				F.setCharacterNoclip(false)
 			end
+
 			myRoot.AssemblyLinearVelocity = Vector3.zero
 			myRoot.AssemblyAngularVelocity = Vector3.zero
 			hum.AutoRotate = false
@@ -1704,26 +2044,25 @@ function F.stepMainLoop(dt)
 				pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
 			end
 
-			if S.lockCamToTarget and camera then
-				local camDir = plan.camLookDir
-				local camPos = desiredPos - camDir * 14 + Vector3.new(0, 5.5, 0)
-				local focusPos = plan.aimPoint
-					and Vector3.new(plan.aimPoint.X, plan.aimPoint.Y + 1.5, plan.aimPoint.Z)
-					or (desiredPos + camDir * 120 + Vector3.new(0, 1.5, 0))
-				camera.CFrame = CFrame.lookAt(camPos, focusPos)
-			end
+			S.camLock.active = true
+			S.camLock.desiredPos = desiredPos
+			S.camLock.camLookDir = plan.camLookDir
+			S.camLock.headPart = plan.headPart
+			S.camLock.lockRootYaw = (plan.headPart ~= nil)
 
-			UI.statusLbl.Text = string.format("%s%s", plan.label, tags)
-			F.maintainHoldF(hum)
+			F.setStatus(string.format("%s%s", plan.label, tags))
+			F.maintainHoldF(char, hum)
 		end
 	else
+		F.clearCamLock()
 		F.stopHoldingF()
 		S.arrivedAtSpotAt = nil
+		S.currentSpotTag = nil
 		if S.noclipActive then
 			S.noclipActive = false
 			F.setCharacterNoclip(false)
-			hum.AutoRotate = true
 		end
+		F.restoreAutoRotate()
 
 		if S.gyaWasAlive then
 			if S.gyaDiedAt == 0 then
@@ -1734,40 +2073,41 @@ function F.stepMainLoop(dt)
 			end
 			local waitLeft = S.postKillDelay - (now - S.gyaDiedAt)
 			if waitLeft > 0 then
-				UI.statusLbl.Text = string.format("Đã hạ Gya! Nhận thưởng & Hop (%.1fs)...", waitLeft)
+				F.setStatus(string.format("Đã hạ Gya! Nhận thưởng & Hop (%.1fs)...", waitLeft))
 				return
 			elseif S.autoHopEnabled then
 				F.startServerHop(false)
 				return
 			else
-				UI.statusLbl.Text = "Gya đã chết. Bật Auto Hop để đổi SV."
+				F.setStatus("Gya đã chết. Bật Auto Hop để đổi SV.")
 			end
 		else
 			local elapsed = now - S.inGameSince
 			if elapsed < S.noGyaWaitSeconds then
-				UI.statusLbl.Text = string.format("Quét nhanh Gya trong SV (%.1fs)...", S.noGyaWaitSeconds - elapsed)
+				F.setStatus(string.format("Quét nhanh Gya trong SV (%.1fs)...", S.noGyaWaitSeconds - elapsed))
 			elseif S.autoHopEnabled then
 				F.startServerHop(false)
 			else
-				UI.statusLbl.Text = "SV không có Gya (Bật Auto Hop để đổi SV)."
+				F.setStatus("SV không có Gya (Bật Auto Hop để đổi SV).")
 			end
 		end
 	end
 end
 
-RunService.Heartbeat:Connect(function(dt)
+bindConn(RunService.Heartbeat, function(dt)
+	if S.unloaded then return end
 	local ok, err = pcall(F.stepMainLoop, dt)
 	if not ok then
-		UI.statusLbl.Text = "Lỗi: " .. string.sub(tostring(err), 1, 90)
+		F.setStatus("Lỗi: " .. string.sub(tostring(err), 1, 90))
 	end
 end)
 
 -- =========================================================================
--- SỰ KIỆN GIAO DIỆN & KÉO THẢ
+-- SỰ KIỆN GIAO DIỆN & KÉO THẢ (GẮN QUA bindConn ĐỂ DỌN SẠCH KHI RELOAD)
 -- =========================================================================
 local function makeDraggable(handle, targetFrame, onClick)
 	local dragging, dragInput, dragStart, startPos, moved = false, nil, nil, nil, false
-	handle.InputBegan:Connect(function(input)
+	bindConn(handle.InputBegan, function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			dragInput = input
@@ -1776,7 +2116,7 @@ local function makeDraggable(handle, targetFrame, onClick)
 			moved = false
 		end
 	end)
-	UserInputService.InputChanged:Connect(function(input)
+	bindConn(UserInputService.InputChanged, function(input)
 		if dragging and input == dragInput and dragStart then
 			local delta = input.Position - dragStart
 			if delta.Magnitude > 6 then moved = true end
@@ -1786,7 +2126,7 @@ local function makeDraggable(handle, targetFrame, onClick)
 			)
 		end
 	end)
-	UserInputService.InputEnded:Connect(function(input)
+	bindConn(UserInputService.InputEnded, function(input)
 		if dragging and (input == dragInput or input.UserInputState == Enum.UserInputState.Cancel) then
 			dragging = false
 			dragInput = nil
@@ -1802,22 +2142,28 @@ makeDraggable(UI.miniBtn, UI.miniBtn, function()
 	UI.miniBtn.Visible = false
 end)
 
-UI.minBtn.MouseButton1Click:Connect(function()
+bindConn(UI.minBtn.MouseButton1Click, function()
 	UI.panel.Visible = false
 	UI.miniBtn.Visible = true
 end)
 
-UI.huntBtn.MouseButton1Click:Connect(function()
+bindConn(UI.huntBtn.MouseButton1Click, function()
 	S.autoGyaEnabled = not S.autoGyaEnabled
 	UI.huntBtn.Text = S.autoGyaEnabled and "Săn Gya: ON" or "Săn Gya: OFF"
 	UI.huntBtn.BackgroundColor3 = S.autoGyaEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
 	if not S.autoGyaEnabled then
+		F.clearCamLock()
 		F.stopHoldingF()
-		UI.statusLbl.Text = "Trạng thái: Đã dừng"
+		if S.noclipActive then
+			S.noclipActive = false
+			F.setCharacterNoclip(false)
+		end
+		F.restoreAutoRotate()
+		F.setStatus("Trạng thái: Đã dừng")
 	end
 end)
 
-UI.autoHopBtn.MouseButton1Click:Connect(function()
+bindConn(UI.autoHopBtn.MouseButton1Click, function()
 	S.autoHopEnabled = not S.autoHopEnabled
 	UI.autoHopBtn.Text = S.autoHopEnabled and "Auto Hop: ON" or "Auto Hop: OFF"
 	UI.autoHopBtn.BackgroundColor3 = S.autoHopEnabled and Color3.fromRGB(210, 75, 55) or Color3.fromRGB(130, 145, 175)
@@ -1826,13 +2172,13 @@ UI.autoHopBtn.MouseButton1Click:Connect(function()
 	end
 end)
 
-UI.ccgBtn.MouseButton1Click:Connect(function()
+bindConn(UI.ccgBtn.MouseButton1Click, function()
 	S.autoSelectCCG = not S.autoSelectCCG
 	UI.ccgBtn.Text = S.autoSelectCCG and "Auto CCG: ON" or "Auto CCG: OFF"
 	UI.ccgBtn.BackgroundColor3 = S.autoSelectCCG and Color3.fromRGB(30, 110, 230) or Color3.fromRGB(130, 145, 175)
 end)
 
-UI.equipToggleBtn.MouseButton1Click:Connect(function()
+bindConn(UI.equipToggleBtn.MouseButton1Click, function()
 	S.autoEquipEnabled = not S.autoEquipEnabled
 	UI.equipToggleBtn.Text = S.autoEquipEnabled and "Rút VK: ON" or "Rút VK: OFF"
 	UI.equipToggleBtn.BackgroundColor3 = S.autoEquipEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
@@ -1843,26 +2189,26 @@ UI.equipToggleBtn.MouseButton1Click:Connect(function()
 	end
 end)
 
-UI.maskToggleBtn.MouseButton1Click:Connect(function()
-	S.autoMaskEnabled = not S.autoMaskEnabled
-	UI.maskToggleBtn.Text = S.autoMaskEnabled and "Mask: ON" or "Mask: OFF"
-	UI.maskToggleBtn.BackgroundColor3 = S.autoMaskEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
-	if S.autoMaskEnabled then
-		S.maskDoneThisLife = false
-		S.maskAttempts = 0
-		S.lastMaskTry = 0
-		S.maskBaselineTaken = false
+bindConn(UI.arataToggleBtn.MouseButton1Click, function()
+	S.autoArataEnabled = not S.autoArataEnabled
+	UI.arataToggleBtn.Text = S.autoArataEnabled and "Arata: ON" or "Arata: OFF"
+	UI.arataToggleBtn.BackgroundColor3 = S.autoArataEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
+	if S.autoArataEnabled then
+		S.arataDoneThisLife = false
+		S.arataAttempts = 0
+		S.lastArataTry = 0
+		S.arataBaselineTaken = false
 	end
 end)
 
-UI.holdFBtn.MouseButton1Click:Connect(function()
+bindConn(UI.holdFBtn.MouseButton1Click, function()
 	S.holdFEnabled = not S.holdFEnabled
 	UI.holdFBtn.Text = S.holdFEnabled and ("Giữ lì " .. S.holdKeyStr .. ": ON") or ("Giữ lì " .. S.holdKeyStr .. ": OFF")
 	UI.holdFBtn.BackgroundColor3 = S.holdFEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
 	if not S.holdFEnabled then F.stopHoldingF() end
 end)
 
-UI.weaponKeyBox.FocusLost:Connect(function()
+bindConn(UI.weaponKeyBox.FocusLost, function()
 	local k = string.upper(UI.weaponKeyBox.Text):gsub("%s+", "")
 	S.weaponKeyStr = KEY_MAP[k] and k or "1"
 	UI.weaponKeyBox.Text = S.weaponKeyStr
@@ -1871,17 +2217,17 @@ UI.weaponKeyBox.FocusLost:Connect(function()
 	S.lastEquipTry = 0
 end)
 
-UI.maskKeyBox.FocusLost:Connect(function()
-	local k = string.upper(UI.maskKeyBox.Text):gsub("%s+", "")
-	S.maskKeyStr = KEY_MAP[k] and k or "M"
-	UI.maskKeyBox.Text = S.maskKeyStr
-	S.maskDoneThisLife = false
-	S.maskAttempts = 0
-	S.lastMaskTry = 0
-	S.maskBaselineTaken = false
+bindConn(UI.arataKeyBox.FocusLost, function()
+	local k = string.upper(UI.arataKeyBox.Text):gsub("%s+", "")
+	S.arataKeyStr = KEY_MAP[k] and k or "0"
+	UI.arataKeyBox.Text = S.arataKeyStr
+	S.arataDoneThisLife = false
+	S.arataAttempts = 0
+	S.lastArataTry = 0
+	S.arataBaselineTaken = false
 end)
 
-UI.holdKeyBox.FocusLost:Connect(function()
+bindConn(UI.holdKeyBox.FocusLost, function()
 	F.stopHoldingF()
 	S.knownFAnimId = nil
 	local k = string.upper(UI.holdKeyBox.Text):gsub("%s+", "")
@@ -1901,7 +2247,7 @@ do
 		[2] = Color3.fromRGB(20, 150, 110),
 		[3] = Color3.fromRGB(210, 95, 45),
 	}
-	UI.hopPrefBtn.MouseButton1Click:Connect(function()
+	bindConn(UI.hopPrefBtn.MouseButton1Click, function()
 		S.hopPriority = (S.hopPriority % 3) + 1
 		UI.hopPrefBtn.Text = hopLabels[S.hopPriority]
 		UI.hopPrefBtn.BackgroundColor3 = hopColors[S.hopPriority]
@@ -1911,7 +2257,7 @@ do
 	end)
 end
 
-UI.fixLagBtn.MouseButton1Click:Connect(function()
+bindConn(UI.fixLagBtn.MouseButton1Click, function()
 	S.fixLagEnabled = not S.fixLagEnabled
 	UI.fixLagBtn.Text = S.fixLagEnabled and "Fix Lag Nhựa: ON" or "Fix Lag Nhựa: OFF"
 	UI.fixLagBtn.BackgroundColor3 = S.fixLagEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
@@ -1920,33 +2266,33 @@ UI.fixLagBtn.MouseButton1Click:Connect(function()
 	end
 end)
 
-UI.headModeBtn.MouseButton1Click:Connect(function()
+bindConn(UI.headModeBtn.MouseButton1Click, function()
 	S.stayAtSpotForHead = not S.stayAtSpotForHead
 	UI.headModeBtn.Text = S.stayAtSpotForHead and "Đầu: Đứng tại chỗ" or "Đầu: Trượt ra giữa"
 	UI.headModeBtn.BackgroundColor3 = S.stayAtSpotForHead and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(30, 110, 230)
 end)
 
-UI.clearHistoryBtn.MouseButton1Click:Connect(function()
+bindConn(UI.clearHistoryBtn.MouseButton1Click, function()
 	S.visitedMap = { [tostring(game.JobId)] = os.time() }
 	F.saveVisitedServers()
 	UI.clearHistoryBtn.Text = "Xóa LS SV (1)"
-	UI.statusLbl.Text = "Đã xóa lịch sử SV đã ghé."
+	F.setStatus("Đã xóa lịch sử SV đã ghé.")
 	if S.autoHopEnabled then
 		F.prefetchServersAsync(true)
 	end
 end)
 
-UI.speedBox.FocusLost:Connect(function()
+bindConn(UI.speedBox.FocusLost, function()
 	S.flySpeed = math.clamp(tonumber(UI.speedBox.Text) or 250, 60, 600)
 	UI.speedBox.Text = tostring(S.flySpeed)
 end)
 
-UI.waitBox.FocusLost:Connect(function()
+bindConn(UI.waitBox.FocusLost, function()
 	S.noGyaWaitSeconds = math.clamp(tonumber(UI.waitBox.Text) or 2.5, 1.0, 15.0)
 	UI.waitBox.Text = tostring(S.noGyaWaitSeconds)
 end)
 
-UI.revisitBox.FocusLost:Connect(function()
+bindConn(UI.revisitBox.FocusLost, function()
 	S.revisitMinutes = math.clamp(math.floor(tonumber(UI.revisitBox.Text) or 12), 1, 60)
 	UI.revisitBox.Text = tostring(S.revisitMinutes)
 	F.saveVisitedServers()
@@ -1956,11 +2302,30 @@ UI.revisitBox.FocusLost:Connect(function()
 	end
 end)
 
-UI.hopNowBtn.MouseButton1Click:Connect(function()
+bindConn(UI.hopNowBtn.MouseButton1Click, function()
 	F.startServerHop(true)
 end)
 
--- Nạp lịch sử SV đã ghé + Chạy Fix Lag đồ họa nhựa + Tải trước DS server ngay khi mở script
+-- =========================================================================
+-- ĐĂNG KÝ CLEANUP TOÀN CỤC (CHẠY LẠI SCRIPT KHÔNG BỊ CHỒNG LOOP)
+-- =========================================================================
+env.__M1NT_GYA_CLEANUP = function()
+	S.unloaded = true
+	pcall(F.clearCamLock)
+	pcall(F.stopHoldingF)
+	pcall(function() RunService:UnbindFromRenderStep(RENDER_STEP_NAME) end)
+	pcall(function() F.setCharacterNoclip(false) end)
+	pcall(F.restoreAutoRotate)
+	for _, c in ipairs(CONNS) do
+		pcall(function() c:Disconnect() end)
+	end
+	table.clear(CONNS)
+	if UI.gui and UI.gui.Parent then
+		pcall(function() UI.gui:Destroy() end)
+	end
+end
+
+-- Khởi chạy
 F.loadVisitedServers()
 if S.fixLagEnabled then
 	F.applyPlasticFixLag()
