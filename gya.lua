@@ -77,14 +77,14 @@ local S = {
 	autoHopEnabled = true,
 	autoSelectCCG = true,
 	autoEquipEnabled = true,
-	autoMaskEnabled = true,
+	autoArataEnabled = true,
 	holdFEnabled = true,
 	fixLagEnabled = true,
 	lockCamToTarget = true,
 
-	-- Phím PC chuẩn Ro-Ghoul: 1 = Vũ khí, M = Mặt nạ, F = Giữ lì
+	-- Phím PC chuẩn Ro-Ghoul: 1 = Vũ khí, 0 = Arata, F = Giữ lì
 	weaponKeyStr = "1",
-	maskKeyStr = "M",
+	arataKeyStr = "0",
 	holdKeyStr = "F",
 
 	-- Ưu tiên Hop: 1 = Ping ổn (<=180ms) + Ít người | 2 = Ping thấp trước | 3 = Ít người trước
@@ -117,18 +117,17 @@ local S = {
 	heavyStunRecoverAt = 0,
 	prevWeaponEquipped = false,
 
-	-- Rút vũ khí & Đeo mặt nạ (hoàn tất sớm trong lúc bay)
+	-- Rút vũ khí & Mặc Arata (hoàn tất sớm trong lúc bay)
 	weaponDoneThisLife = false,
-	maskDoneThisLife = false,
+	arataDoneThisLife = false,
 	weaponReadyAt = 0,
 	lastEquipTry = 0,
-	lastMaskTry = 0,
+	lastArataTry = 0,
 	equipAttempts = 0,
-	maskAttempts = 0,
-	maskBaselineTaken = false,
-	preMaskVisibleParts = 0,
-	preMaskBillboardText = "",
-	preMaskCharChildren = {},
+	arataAttempts = 0,
+	arataBaselineTaken = false,
+	preArataVisibleParts = 0,
+	preArataCharChildren = {},
 
 	-- Fix lag đồ họa nhựa
 	fixLagHooked = false,
@@ -313,17 +312,17 @@ UI.huntBtn    = makeBtn(8,   99, 96, 26, "Săn Gya: ON",  Color3.fromRGB(20, 150
 UI.autoHopBtn = makeBtn(109, 99, 96, 26, "Auto Hop: ON", Color3.fromRGB(210, 75, 55))
 UI.ccgBtn     = makeBtn(210, 99, 96, 26, "Auto CCG: ON", Color3.fromRGB(30, 110, 230))
 
--- Hàng 2: Rút VK | Auto Mask | Giữ lì F
+-- Hàng 2: Rút VK | Auto Arata | Giữ lì F
 UI.equipToggleBtn = makeBtn(8,   131, 96, 26, "Rút VK: ON",   Color3.fromRGB(20, 150, 110))
-UI.maskToggleBtn  = makeBtn(109, 131, 96, 26, "Mask: ON",     Color3.fromRGB(20, 150, 110))
+UI.arataToggleBtn = makeBtn(109, 131, 96, 26, "Arata: ON",    Color3.fromRGB(20, 150, 110))
 UI.holdFBtn       = makeBtn(210, 131, 96, 26, "Giữ lì F: ON", Color3.fromRGB(20, 150, 110))
 
--- Hàng 3: Phím PC (VK: 1 | Mask: M | Giữ lì: F)
+-- Hàng 3: Phím PC (VK: 1 | Arata: 0 | Giữ lì: F)
 makeMiniLabel(8, 163, 48, 24, "Phím VK:")
 UI.weaponKeyBox = makeBox(58, 163, 38, 24, S.weaponKeyStr)
 
-makeMiniLabel(104, 163, 40, 24, "Mask:")
-UI.maskKeyBox = makeBox(144, 163, 38, 24, S.maskKeyStr)
+makeMiniLabel(104, 163, 40, 24, "Arata:")
+UI.arataKeyBox = makeBox(144, 163, 38, 24, S.arataKeyStr)
 
 makeMiniLabel(190, 163, 52, 24, "Giữ lì:")
 UI.holdKeyBox = makeBox(242, 163, 64, 24, S.holdKeyStr)
@@ -771,7 +770,7 @@ function F.handleAutoSelectCCG()
 end
 
 -- =========================================================================
--- 2) RÚT VŨ KHÍ (1) & ĐEO MASK (M) SỚM TRONG LÚC BAY (KHÔNG ĐỤNG NHỊP F)
+-- 2) RÚT VŨ KHÍ (1) & MẶC ARATA (0) SỚM TRONG LÚC BAY (KHÔNG ĐỤNG NHỊP F)
 -- =========================================================================
 function F.hasVisibleParts(container)
 	if not container then return false end
@@ -831,32 +830,16 @@ function F.countNonWeaponVisibleParts(char)
 	return count
 end
 
-function F.getOverheadBillboardText(char)
-	if not char then return "" end
-	local texts = {}
-	for _, d in ipairs(char:GetDescendants()) do
-		if d:IsA("BillboardGui") then
-			for _, lbl in ipairs(d:GetDescendants()) do
-				if lbl:IsA("TextLabel") and lbl.Text ~= "" then
-					table.insert(texts, lbl.Text)
-				end
-			end
-		end
-	end
-	return table.concat(texts, "|")
-end
-
-function F.snapshotPreMaskState(char)
-	S.maskBaselineTaken = true
-	S.preMaskVisibleParts = F.countNonWeaponVisibleParts(char)
-	S.preMaskBillboardText = F.getOverheadBillboardText(char)
-	S.preMaskCharChildren = {}
+function F.snapshotPreArataState(char)
+	S.arataBaselineTaken = true
+	S.preArataVisibleParts = F.countNonWeaponVisibleParts(char)
+	S.preArataCharChildren = {}
 	for _, c in ipairs(char:GetChildren()) do
-		S.preMaskCharChildren[c] = true
+		S.preArataCharChildren[c] = true
 	end
 end
 
-function F.isMaskEquipped()
+function F.isArataEquipped()
 	local char = player.Character
 	if not char then return false end
 
@@ -865,7 +848,7 @@ function F.isMaskEquipped()
 			for _, val in ipairs(container:GetChildren()) do
 				if val:IsA("BoolValue") then
 					local low = string.lower(val.Name)
-					if low == "mask" or low == "maskon" or low == "masked" or low == "wearingmask" then
+					if low == "arata" or low == "arataon" or low == "arataequipped" or low == "wearingarata" or low == "usingarata" then
 						if val.Value == true then return true end
 					end
 				end
@@ -873,25 +856,21 @@ function F.isMaskEquipped()
 		end
 	end
 
-	for _, name in ipairs({ "Mask", "CustomMask", "MaskModel" }) do
-		local m = char:FindFirstChild(name) or (char:FindFirstChild("Head") and char.Head:FindFirstChild(name))
-		if m and F.hasVisibleParts(m) then
+	for _, c in ipairs(char:GetChildren()) do
+		local low = string.lower(c.Name)
+		if string.find(low, "arata", 1, true) and F.hasVisibleParts(c) then
 			return true
 		end
 	end
 
-	if S.maskBaselineTaken and S.maskAttempts >= 1 and (os.clock() - S.lastMaskTry) >= 0.40 then
-		if F.countNonWeaponVisibleParts(char) > S.preMaskVisibleParts then
-			return true
-		end
-		local nowBillboard = F.getOverheadBillboardText(char)
-		if S.preMaskBillboardText ~= "" and nowBillboard ~= S.preMaskBillboardText then
+	if S.arataBaselineTaken and S.arataAttempts >= 1 and (os.clock() - S.lastArataTry) >= 0.40 then
+		if F.countNonWeaponVisibleParts(char) > S.preArataVisibleParts then
 			return true
 		end
 		for _, c in ipairs(char:GetChildren()) do
-			if not S.preMaskCharChildren[c] then
+			if not S.preArataCharChildren[c] then
 				local low = string.lower(c.Name)
-				if (c:IsA("Model") or c:IsA("Accessory") or c:IsA("BasePart"))
+				if (c:IsA("Model") or c:IsA("Folder") or c:IsA("Accessory") or c:IsA("BasePart"))
 					and not string.find(low, "quinque", 1, true)
 					and not string.find(low, "kagune", 1, true)
 					and F.hasVisibleParts(c) then
@@ -904,7 +883,7 @@ function F.isMaskEquipped()
 	return false
 end
 
-function F.ensureWeaponAndMaskOncePerLife()
+function F.ensureWeaponAndArataOncePerLife()
 	local now = os.clock()
 	local char = player.Character
 	if not char or not S.inGameSince then return end
@@ -937,13 +916,13 @@ function F.ensureWeaponAndMaskOncePerLife()
 		return
 	end
 
-	-- Bước B: Đeo mặt nạ (phím M) — chỉ bấm khi KHÔNG đang giữ F và KHÔNG ở sát điểm đáp (tránh nuốt nhịp F đầu)
-	if S.autoMaskEnabled and not S.maskDoneThisLife then
+	-- Bước B: Mặc Arata (phím 0) — chỉ bấm khi KHÔNG đang giữ F và KHÔNG ở sát điểm đáp (tránh nuốt nhịp F đầu)
+	if S.autoArataEnabled and not S.arataDoneThisLife then
 		local waitRef = math.max(S.lastEquipTry, S.weaponReadyAt)
 		if (now - waitRef) < 0.65 then return end
 
-		if F.isMaskEquipped() then
-			S.maskDoneThisLife = true
+		if F.isArataEquipped() then
+			S.arataDoneThisLife = true
 			return
 		end
 
@@ -951,17 +930,17 @@ function F.ensureWeaponAndMaskOncePerLife()
 			return
 		end
 
-		if (now - S.lastMaskTry) >= 1.50 then
-			if S.maskAttempts >= 3 then
-				S.maskDoneThisLife = true
+		if (now - S.lastArataTry) >= 1.50 then
+			if S.arataAttempts >= 3 then
+				S.arataDoneThisLife = true
 				return
 			end
-			if S.maskAttempts == 0 then
-				F.snapshotPreMaskState(char)
+			if S.arataAttempts == 0 then
+				F.snapshotPreArataState(char)
 			end
-			S.lastMaskTry = now
-			S.maskAttempts += 1
-			F.pressPCKey(resolveKeyCode(S.maskKeyStr, Enum.KeyCode.M))
+			S.lastArataTry = now
+			S.arataAttempts += 1
+			F.pressPCKey(resolveKeyCode(S.arataKeyStr, Enum.KeyCode.Zero))
 		end
 	end
 end
@@ -1567,16 +1546,15 @@ end
 function F.resetLifeGearFlags()
 	F.stopHoldingF()
 	S.weaponDoneThisLife = false
-	S.maskDoneThisLife = false
+	S.arataDoneThisLife = false
 	S.weaponReadyAt = 0
 	S.lastEquipTry = 0
-	S.lastMaskTry = 0
+	S.lastArataTry = 0
 	S.equipAttempts = 0
-	S.maskAttempts = 0
-	S.maskBaselineTaken = false
-	S.preMaskVisibleParts = 0
-	S.preMaskBillboardText = ""
-	S.preMaskCharChildren = {}
+	S.arataAttempts = 0
+	S.arataBaselineTaken = false
+	S.preArataVisibleParts = 0
+	S.preArataCharChildren = {}
 	S.inGameSince = nil
 	S.arrivedAtSpotAt = nil
 	S.nearCombatSpot = false
@@ -1606,7 +1584,7 @@ function F.stepMainLoop(dt)
 	local myRoot = char and char:FindFirstChild("HumanoidRootPart")
 
 	if not char or not hum or not myRoot or hum.Health <= 0 then
-		if S.maskDoneThisLife or S.weaponDoneThisLife or S.isHoldingF then
+		if S.arataDoneThisLife or S.weaponDoneThisLife or S.isHoldingF then
 			F.resetLifeGearFlags()
 		end
 		if S.autoGyaEnabled then
@@ -1624,15 +1602,15 @@ function F.stepMainLoop(dt)
 
 	local plan = F.computeCombatPlan()
 
-	-- Xác định xem có đang sát điểm đánh không (dùng để khóa bấm M tránh nuốt phím F lúc hạ cánh)
+	-- Xác định xem có đang sát điểm đánh không (dùng để khóa bấm 0 tránh nuốt phím F lúc hạ cánh)
 	if plan then
 		S.nearCombatSpot = (plan.desiredPos - myRoot.Position).Magnitude <= 45
 	else
 		S.nearCombatSpot = false
 	end
 
-	-- Bước 2: Rút vũ khí (1) -> Đeo mặt nạ (M) sớm trong lúc bay
-	F.ensureWeaponAndMaskOncePerLife()
+	-- Bước 2: Rút vũ khí (1) -> Mặc Arata (0) sớm trong lúc bay
+	F.ensureWeaponAndArataOncePerLife()
 
 	if not S.autoGyaEnabled then
 		F.stopHoldingF()
@@ -1654,7 +1632,7 @@ function F.stepMainLoop(dt)
 		local dist = toGoal.Magnitude
 
 		local tags = (F.isWeaponEquipped() and " [VK]" or "")
-			.. ((S.maskDoneThisLife or F.isMaskEquipped()) and " [Mask]" or "")
+			.. ((S.arataDoneThisLife or F.isArataEquipped()) and " [Arata]" or "")
 			.. (S.isHoldingF and (" [Giữ " .. S.holdKeyStr .. "]") or "")
 
 		if dist > 20 then
@@ -1843,15 +1821,15 @@ UI.equipToggleBtn.MouseButton1Click:Connect(function()
 	end
 end)
 
-UI.maskToggleBtn.MouseButton1Click:Connect(function()
-	S.autoMaskEnabled = not S.autoMaskEnabled
-	UI.maskToggleBtn.Text = S.autoMaskEnabled and "Mask: ON" or "Mask: OFF"
-	UI.maskToggleBtn.BackgroundColor3 = S.autoMaskEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
-	if S.autoMaskEnabled then
-		S.maskDoneThisLife = false
-		S.maskAttempts = 0
-		S.lastMaskTry = 0
-		S.maskBaselineTaken = false
+UI.arataToggleBtn.MouseButton1Click:Connect(function()
+	S.autoArataEnabled = not S.autoArataEnabled
+	UI.arataToggleBtn.Text = S.autoArataEnabled and "Arata: ON" or "Arata: OFF"
+	UI.arataToggleBtn.BackgroundColor3 = S.autoArataEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
+	if S.autoArataEnabled then
+		S.arataDoneThisLife = false
+		S.arataAttempts = 0
+		S.lastArataTry = 0
+		S.arataBaselineTaken = false
 	end
 end)
 
@@ -1871,14 +1849,14 @@ UI.weaponKeyBox.FocusLost:Connect(function()
 	S.lastEquipTry = 0
 end)
 
-UI.maskKeyBox.FocusLost:Connect(function()
-	local k = string.upper(UI.maskKeyBox.Text):gsub("%s+", "")
-	S.maskKeyStr = KEY_MAP[k] and k or "M"
-	UI.maskKeyBox.Text = S.maskKeyStr
-	S.maskDoneThisLife = false
-	S.maskAttempts = 0
-	S.lastMaskTry = 0
-	S.maskBaselineTaken = false
+UI.arataKeyBox.FocusLost:Connect(function()
+	local k = string.upper(UI.arataKeyBox.Text):gsub("%s+", "")
+	S.arataKeyStr = KEY_MAP[k] and k or "0"
+	UI.arataKeyBox.Text = S.arataKeyStr
+	S.arataDoneThisLife = false
+	S.arataAttempts = 0
+	S.lastArataTry = 0
+	S.arataBaselineTaken = false
 end)
 
 UI.holdKeyBox.FocusLost:Connect(function()
